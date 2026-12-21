@@ -98,19 +98,23 @@ $lines | ForEach-Object { Write-Host $_ }
 $lines | Add-Content $env:GITHUB_STEP_SUMMARY
 Stop-Process $process
 
+Get-CimInstance Win32_Processor | ForEach-Object { Write-Host "PROCESSEUR $($_.Name), $($_.NumberOfLogicalProcessors) coeurs" }
 $data = "$PWD/essai/reglages-fluidite"
 New-Item -ItemType Directory -Force $data | Out-Null
 $env:LIASSE_DATA_DIR = $data
 @{ roots = @(@{ path = $docs; color = 0 }); theme = 'Light' } | ConvertTo-Json -Depth 4 |
     Set-Content -Encoding utf8NoBOM "$data/reglages.json"
-$app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
-$w = Wait-Window $app
-[Fluidite]::Place($w)
-$lines = @("| Survol d'un bouton, pendant l'indexation | $([Fluidite]::Survol($w, 10)) |")
-Start-Sleep -Seconds 15
-$lines += "| Survol d'un bouton, au repos | $([Fluidite]::Survol($w, 30)) |"
-$lines += "| Retard de la fenêtre déplacée | $([Fluidite]::Deplacement($w)) |"
-$lines | ForEach-Object { Write-Host $_ }
-$lines | Add-Content $env:GITHUB_STEP_SUMMARY
-[Fluidite]::Ferme($w)
-if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
+# Sans carte graphique, la vitesse dépend du processeur attribué : on ne compare que des
+# mesures d'un même passage, et plusieurs tours.
+foreach ($tour in 1..3) {
+    $app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
+    $w = Wait-Window $app
+    [Fluidite]::Place($w)
+    Start-Sleep -Seconds $(if ($tour -eq 1) { 10 } else { 2 })
+    $lines = @("| Survol d'un bouton, tour $tour | $([Fluidite]::Survol($w, 15)) |",
+        "| Retard de la fenêtre déplacée, tour $tour | $([Fluidite]::Deplacement($w)) |")
+    $lines | ForEach-Object { Write-Host $_ }
+    $lines | Add-Content $env:GITHUB_STEP_SUMMARY
+    [Fluidite]::Ferme($w)
+    if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
+}

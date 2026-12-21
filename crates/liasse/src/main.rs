@@ -33,6 +33,8 @@ fn start(renderer: eframe::Renderer) -> eframe::Result {
             .with_min_inner_size([760.0, 480.0])
             .with_icon(widgets::app_icon()),
         renderer,
+        // Sans intérêt sur des couleurs unies.
+        dithering: false,
         #[cfg(windows)]
         wgpu_options: graphics(),
         ..Default::default()
@@ -42,7 +44,12 @@ fn start(renderer: eframe::Renderer) -> eframe::Result {
         options,
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
-            let app = app::App::new(&cc.egui_ctx, settings::data_folder())?;
+            #[cfg_attr(not(windows), allow(unused_mut))]
+            let mut app = app::App::new(&cc.egui_ctx, settings::data_folder())?;
+            #[cfg(windows)]
+            if let Some(state) = &cc.wgpu_render_state {
+                app.graphics = state.adapter.get_info().name;
+            }
             // Un document passé en argument (« Ouvrir avec ») s'ouvre directement.
             Ok(Box::new(app.with_document(std::env::args_os().nth(1))))
         }),

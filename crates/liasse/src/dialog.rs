@@ -14,7 +14,8 @@ pub enum Dialog {
     Properties { path: PathBuf, info: Option<Info> },
     /// Texte d'une note ou d'un cadre, avant de le poser.
     AnnotationText { target: TextTarget, text: String },
-    About,
+    /// Mesure aussi, pendant une seconde, le temps que prend une image sur ce PC.
+    About { graphics: String, start: Option<f64>, frames: u32, average: Option<f64> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,7 +53,7 @@ impl App {
             Dialog::Rename { path, name } => self.rename(path, name),
             Dialog::Properties { path, info: Some(info) } => self.set_properties(path, info),
             Dialog::AnnotationText { target, text } => self.add_text_annotation(target, text),
-            Dialog::Properties { .. } | Dialog::About => {}
+            Dialog::Properties { .. } | Dialog::About { .. } => {}
         }
     }
 }
@@ -95,7 +96,7 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog) -> Outcome {
             }
             buttons(ui, "Poser", !text.trim().is_empty())
         }
-        Dialog::About => {
+        Dialog::About { graphics, start, frames, average } => {
             ui.heading("Liasse");
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
             ui.label("Gestion de documents numérisés, pour Windows.");
@@ -106,6 +107,21 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog) -> Outcome {
                 )
                 .color(theme::palette(ui.ctx()).muted),
             );
+            let now = ui.input(|i| i.time);
+            let elapsed = now - *start.get_or_insert(now);
+            if average.is_none() {
+                if elapsed >= 1.0 {
+                    *average = Some(elapsed * 1000.0 / *frames as f64);
+                }
+                *frames += 1;
+                ui.ctx().request_repaint();
+            }
+            ui.add_space(6.0);
+            ui.label(format!("Affichage : {graphics}"));
+            ui.label(match average {
+                Some(ms) => format!("Une image toutes les {ms:.1} ms").replace('.', ","),
+                None => "Mesure de la fluidité…".into(),
+            });
             if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
         }
     }

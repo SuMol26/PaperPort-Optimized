@@ -97,6 +97,8 @@ pub struct App {
     toasts: Vec<Toast>,
     indexing: usize,
     now: f64,
+    /// Ce qui dessine la fenêtre, pour l'indiquer dans « À propos ».
+    pub graphics: String,
 }
 
 impl App {
@@ -139,6 +141,7 @@ impl App {
             toasts: Vec::new(),
             indexing: 0,
             now: 0.0,
+            graphics: "OpenGL".into(),
         };
         app.apply_theme(ctx);
         ctx.set_zoom_factor(app.settings.interface_scale.clamp(SCALES[0], SCALES[SCALES.len() - 1]));
@@ -339,7 +342,9 @@ impl App {
                 self.toasts.retain(|t| t.error);
                 self.toast(format!("Taille de l'affichage : {:.0} %", self.settings.interface_scale * 100.0), false);
             }
-            About => self.dialog = Some(Dialog::About),
+            About => self.dialog = {
+                Some(Dialog::About { graphics: self.graphics.clone(), start: None, frames: 0, average: None })
+            },
             Open => self.open(targets[0].clone()),
             OpenExternal => self.open_external(&targets[0]),
             Reveal => {

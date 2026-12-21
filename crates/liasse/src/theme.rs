@@ -84,6 +84,8 @@ pub fn install(ctx: &Context) {
             style.spacing.item_spacing = egui::vec2(8.0, 6.0);
             style.spacing.button_padding = egui::vec2(10.0, 5.0);
             style.interaction.selectable_labels = false;
+            // Un fondu redessine la fenêtre des dizaines de fois à chaque bouton survolé.
+            style.animation_time = 0.0;
         });
     }
     // Ctrl + et Ctrl − servent au zoom des pages, pas à celui de l'interface.
