@@ -740,10 +740,17 @@ impl App {
         if !done.select.is_empty() {
             self.desktop.select_later(std::mem::take(&mut done.select));
         }
-        if let Some(viewer) = &mut self.viewer {
-            if let Some((_, to)) = done.moved.filter(|(from, _)| *from == viewer.path) {
+        if let Some((from, to)) = done.moved {
+            // Un dossier affiché, ou l'un de ses parents, a pu être renommé.
+            if let Some(rest) = self.desktop.folder.as_ref().and_then(|f| f.strip_prefix(&from).ok()) {
+                let folder = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
+                self.go_to(folder);
+            }
+            if let Some(viewer) = self.viewer.as_mut().filter(|v| v.path == from) {
                 viewer.path = to;
             }
+        }
+        if let Some(viewer) = &mut self.viewer {
             match Stamp::of(&viewer.path) {
                 Ok(stamp) if stamp != viewer.stamp => {
                     viewer.reload(stamp, done.pages_changed);
