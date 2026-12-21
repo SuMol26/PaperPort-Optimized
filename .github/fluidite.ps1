@@ -87,25 +87,6 @@ public static class Fluidite {
 '@
 
 $docs = (Resolve-Path essai/documents).Path
-function Measure-App($mode) {
-    $env:LIASSE_PRESENTATION = $mode
-    $data = "$PWD/essai/reglages-fluidite-$mode"
-    New-Item -ItemType Directory -Force $data | Out-Null
-    $env:LIASSE_DATA_DIR = $data
-    @{ roots = @(@{ path = $docs; color = 0 }); theme = 'Light' } | ConvertTo-Json -Depth 4 |
-        Set-Content -Encoding utf8NoBOM "$data/reglages.json"
-    $app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
-    $w = Wait-Window $app
-    [Fluidite]::Place($w)
-    $lines = @("| Survol d'un bouton, pendant l'indexation ($mode) | $([Fluidite]::Survol($w, 10)) |")
-    Start-Sleep -Seconds 15
-    $lines += "| Survol d'un bouton, au repos ($mode) | $([Fluidite]::Survol($w, 30)) |"
-    $lines += "| Retard de la fenêtre déplacée ($mode) | $([Fluidite]::Deplacement($w)) |"
-    $lines | ForEach-Object { Write-Host $_ }
-    $lines | Add-Content $env:GITHUB_STEP_SUMMARY
-    [Fluidite]::Ferme($w)
-    if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
-}
 "`n### Fluidité (machine sans carte graphique)`n`n| Geste | Délai |`n|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
 $process = Start-Process powershell.exe '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File .github/temoin.ps1' -PassThru
 $w = Wait-Window $process
@@ -116,5 +97,20 @@ $lines = @("| Survol, fenêtre Windows ordinaire | $([Fluidite]::Survol($w, 30))
 $lines | ForEach-Object { Write-Host $_ }
 $lines | Add-Content $env:GITHUB_STEP_SUMMARY
 Stop-Process $process
-Measure-App 'avant'
-Measure-App 'direct'
+
+$data = "$PWD/essai/reglages-fluidite"
+New-Item -ItemType Directory -Force $data | Out-Null
+$env:LIASSE_DATA_DIR = $data
+@{ roots = @(@{ path = $docs; color = 0 }); theme = 'Light' } | ConvertTo-Json -Depth 4 |
+    Set-Content -Encoding utf8NoBOM "$data/reglages.json"
+$app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
+$w = Wait-Window $app
+[Fluidite]::Place($w)
+$lines = @("| Survol d'un bouton, pendant l'indexation | $([Fluidite]::Survol($w, 10)) |")
+Start-Sleep -Seconds 15
+$lines += "| Survol d'un bouton, au repos | $([Fluidite]::Survol($w, 30)) |"
+$lines += "| Retard de la fenêtre déplacée | $([Fluidite]::Deplacement($w)) |"
+$lines | ForEach-Object { Write-Host $_ }
+$lines | Add-Content $env:GITHUB_STEP_SUMMARY
+[Fluidite]::Ferme($w)
+if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
