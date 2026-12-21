@@ -980,8 +980,8 @@ impl App {
                     slider.widget_info(|| egui::WidgetInfo::slider(true, size, "Taille des vignettes"));
                 }
                 if let Some(busy) = &self.busy {
-                    ui.label(format!("{busy} en cours"));
-                    ui.spinner();
+                    // Pas d'animation : elle redessinerait la fenêtre sans arrêt.
+                    ui.label(RichText::new(format!("{busy} en cours…")).strong());
                 } else if self.indexing > 0 {
                     ui.label(RichText::new(format!("Indexation : {} à lire", self.indexing)).color(muted));
                 }

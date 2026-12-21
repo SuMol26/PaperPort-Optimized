@@ -25,6 +25,8 @@ public static class Fluidite {
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr w);
     [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
 
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint a, IntPtr b, uint c);
+
     static string Resume(List<double> v) {
         if (v.Count == 0) return "aucune mesure";
         v.Sort();
@@ -33,6 +35,8 @@ public static class Fluidite {
 
     public static void Place(IntPtr w) {
         SetProcessDPIAware();
+        // Sans ce réglage, Windows ne déplace qu'un cadre jusqu'au relâchement du bouton.
+        SystemParametersInfo(0x25, 1, IntPtr.Zero, 2);
         SetWindowPos(w, new IntPtr(-1), 20, 20, 900, 640, 0x40);
         SetForegroundWindow(w);
         Thread.Sleep(300);
@@ -64,6 +68,7 @@ public static class Fluidite {
         mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(30);
         var total = Stopwatch.StartNew();
         var retards = new List<double>();
+        int course = 0;
         for (int i = 1; i <= 60; i++) {
             int dx = (i <= 30 ? i : 60 - i) * 4;
             SetCursorPos(x0 + dx, y0 + dx / 2);
@@ -71,11 +76,12 @@ public static class Fluidite {
             Rect n;
             do { GetWindowRect(w, out n); } while (Math.Abs(n.L - r.L - dx) > 1 && t.ElapsedMilliseconds < 500);
             retards.Add(t.Elapsed.TotalMilliseconds);
+            course = Math.Max(course, n.L - r.L);
             Thread.Sleep(8);
         }
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
         Thread.Sleep(300);
-        return Resume(retards);
+        return Resume(retards) + ", course de " + course + " px sur 120";
     }
 }
 '@
@@ -101,6 +107,14 @@ function Measure-App($mode) {
     if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
 }
 "`n### Fluidité (machine sans carte graphique)`n`n| Geste | Délai |`n|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
+$process = Start-Process powershell.exe '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File .github/temoin.ps1' -PassThru
+$w = Wait-Window $process
+[Fluidite]::Place($w)
+Start-Sleep -Seconds 2
+$lines = @("| Survol, fenêtre Windows ordinaire | $([Fluidite]::Survol($w, 30)) |",
+    "| Déplacement, fenêtre Windows ordinaire | $([Fluidite]::Deplacement($w)) |")
+$lines | ForEach-Object { Write-Host $_ }
+$lines | Add-Content $env:GITHUB_STEP_SUMMARY
+Stop-Process $process
 Measure-App 'avant'
-Measure-App 'fifo'
 Measure-App 'direct'
