@@ -125,7 +125,7 @@ impl View {
         input.viewports.insert(ViewportId::ROOT, self.info.clone());
         self.info.events.clear();
         let app = &mut self.app;
-        let output = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             app.logic(ui.ctx());
             app.ui(ui);
         });
@@ -141,6 +141,7 @@ impl View {
         let changed = self.painter.paint(target, output.shapes, &output.textures_delta, scale, |shapes| {
             ctx.tessellate(shapes, scale)
         });
+        output.textures_delta.clear();
         if kept && asked {
             let damage: Vec<_> = changed
                 .iter()

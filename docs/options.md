@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 131 lignes, **29 faites, 11 en partie, 91 à faire**.
+But : retrouver 100 % des options. Sur 131 lignes, **33 faites, 13 en partie, 85 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -16,16 +16,16 @@ pour les options absentes de l'édition SE.
 |---|---|---|
 | Vignettes et liste détaillée, taille réglable | ✅ |  |
 | Volet des dossiers, masquable | ✅ |  |
-| Ruban et barre d'accès rapide personnalisable | ✅ |  |
+| Ruban et barre d'accès rapide personnalisable | ✅ | Mêmes onglets et même ordre que PaperPort 14 |
 | Tri par nom, taille, type, date de modification | ✅ |  |
 | Tout sélectionner, Ctrl+clic, Maj+clic | ✅ |  |
 | Thème clair ou sombre | ✅ |  |
-| Navigation entre dossiers | 🟡 | Fil d'Ariane ; pas encore d'historique « Précédent » |
+| Navigation entre dossiers, « Précédent » | ✅ |  |
 | Barre d'état | 🟡 | Nombre et taille ; il manque résolution et couleurs |
 | Grandes icônes, petites icônes, liste simple | ⬜ |  |
 | Tri par date de création | ⬜ |  |
 | Colonnes au choix en mode Détails (résolution, profondeur…) | ⬜ |  |
-| Sélection au cadre à la souris, tout désélectionner | ⬜ |  |
+| Sélection au cadre à la souris, tout désélectionner | 🟡 | Tout désélectionner ; pas encore le cadre |
 | Navigateur de pages sur la vignette d'un document de plusieurs pages | ⬜ |  |
 | Actualiser ou enregistrer une vignette | ⬜ |  |
 | Raccourcis clavier personnalisables, et reprise de ceux de PaperPort | ⬜ |  |
@@ -42,7 +42,7 @@ pour les options absentes de l'édition SE.
 | Déplacer un document vers un dossier, par glisser-déposer | ✅ |  |
 | Renommer | 🟡 | Sous-dossiers ; pas le nom affiché d'un dossier de premier niveau |
 | Couleurs | 🟡 | 6 couleurs, pour les dossiers de premier niveau ; PaperPort en propose 28, pour tous |
-| Gestionnaire de dossiers : changer l'ordre | ⬜ |  |
+| Gestionnaire de dossiers : ajouter, retirer, changer l'ordre | ✅ |  |
 | Copier, déplacer, supprimer un dossier entier | ⬜ |  |
 | Propriétés, partage et sécurité Windows | ⬜ |  |
 | Notes de dossier appliquées aux nouveaux documents | ⬜ |  |
@@ -64,7 +64,7 @@ pour les options absentes de l'édition SE.
 | Propriétés | 🟡 | Titre, auteur, sujet, mots-clés d'un PDF ; pas les autres formats ni les propriétés personnalisées |
 | Formats lus | 🟡 | PDF, JPEG, PNG, TIFF, BMP, GIF, WebP ; il manque PCX, DCX et MAX |
 | Rétablir (Ctrl+Y) | ⬜ |  |
-| Copier, couper, coller des documents | ⬜ |  |
+| Copier, couper, coller des documents | 🟡 | Entre dossiers de Liasse ; pas encore avec l'Explorateur |
 | Ouvrir avec un programme au choix | ⬜ |  |
 | Enregistrer sous : autre format, couleur, résolution, qualité | ⬜ |  |
 | Variantes TIFF : Groupe 4, LZW, plusieurs pages | ⬜ |  |
@@ -80,7 +80,7 @@ pour les options absentes de l'édition SE.
 | Empiler et défaire la pile | ✅ |  |
 | Réordonner les pages par glisser-déposer | ✅ |  |
 | Insérer, extraire, supprimer, tourner | ✅ |  |
-| Rotation | 🟡 | 90° à gauche et à droite ; pas de 180° direct ni de choix pages paires ou impaires |
+| Rotation | 🟡 | 90° à gauche et à droite, 180° ; pas de choix pages paires ou impaires |
 | Combiner quatre pages par page, ou à la taille d'origine | ⬜ |  |
 | Planche de vignettes | ⬜ |  |
 | Garder les originaux après l'empilage | ⬜ | Liasse les met à la corbeille |
@@ -98,9 +98,9 @@ pour les options absentes de l'édition SE.
 | Volet des pages, page précédente et suivante | ✅ |  |
 | Copier le texte d'une page ou d'une zone | ✅ |  |
 | Rechercher dans le document, précédent et suivant | ✅ |  |
-| Aller à une page par son numéro | ⬜ |  |
-| Document précédent et suivant du bureau | ⬜ |  |
-| Adapter à la hauteur ou à la section visible | ⬜ |  |
+| Aller à une page par son numéro | ✅ |  |
+| Document précédent et suivant du bureau | ✅ |  |
+| Adapter à la hauteur ou à la section visible | 🟡 | À la hauteur |
 | Une page, double page, continue | ⬜ | Liasse affiche les pages en continu |
 | Respecter la casse, mot entier | ⬜ |  |
 | Zoom par défaut au choix | ⬜ |  |

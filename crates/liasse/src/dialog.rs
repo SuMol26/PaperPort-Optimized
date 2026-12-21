@@ -3,9 +3,11 @@
 use std::path::PathBuf;
 
 use egui::{Id, Key, Modal, RichText};
+use egui_phosphor::regular as ph;
 use liasse_core::pages::Info;
 
 use crate::app::App;
+use crate::command::Command;
 use crate::theme;
 
 pub enum Dialog {
@@ -15,6 +17,9 @@ pub enum Dialog {
     /// Texte d'une note ou d'un cadre, avant de le poser.
     AnnotationText { target: TextTarget, text: String },
     About,
+    /// Gestionnaire de dossiers.
+    Folders,
+    PageNumber { number: String },
 }
 
 /// Images entières chronométrées par « À propos ».
@@ -39,6 +44,9 @@ impl App {
         let frame = egui::Frame::window(&ctx.global_style()).inner_margin(18);
         let response = response.frame(frame).show(ctx, |ui| {
             ui.set_width(380.0);
+            if matches!(dialog, Dialog::Folders) {
+                return self.folder_manager(ui);
+            }
             body(ui, &mut dialog, &self.graphics, self.redraws.as_deref())
         });
         let outcome = if response.should_close() { Outcome::Cancel } else { response.inner };
@@ -49,13 +57,61 @@ impl App {
         }
     }
 
+    fn folder_manager(&mut self, ui: &mut egui::Ui) -> Outcome {
+        ui.heading("Gestionnaire de dossiers");
+        ui.label("Retirer un dossier de cette liste ne supprime rien du disque.");
+        ui.add_space(6.0);
+        let last = self.settings.roots.len().saturating_sub(1);
+        let (mut up, mut remove) = (None, None);
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for (i, root) in self.settings.roots.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Retirer").clicked() {
+                            remove = Some(i);
+                        }
+                        if ui.add_enabled(i < last, egui::Button::new(ph::CARET_DOWN)).on_hover_text("Vers le bas").clicked() {
+                            up = Some(i + 1);
+                        }
+                        if ui.add_enabled(i > 0, egui::Button::new(ph::CARET_UP)).on_hover_text("Vers le haut").clicked() {
+                            up = Some(i);
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let name = egui::Label::new(liasse_core::library::name_of(&root.path)).truncate();
+                            ui.add(name).on_hover_text(root.path.display().to_string());
+                        });
+                    });
+                });
+            }
+        });
+        if let Some(i) = up {
+            self.settings.roots.swap(i - 1, i);
+        }
+        if let Some(i) = remove {
+            self.settings.roots.remove(i);
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("Ajouter un dossier…").clicked() {
+                self.execute(ui.ctx(), Command::AddRoot);
+            }
+            if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
+        })
+        .inner
+    }
+
     fn accept(&mut self, dialog: Dialog) {
         match dialog {
             Dialog::NewFolder { parent, name } => self.create_folder(parent, name),
             Dialog::Rename { path, name } => self.rename(path, name),
             Dialog::Properties { path, info: Some(info) } => self.set_properties(path, info),
             Dialog::AnnotationText { target, text } => self.add_text_annotation(target, text),
-            Dialog::Properties { .. } | Dialog::About => {}
+            Dialog::PageNumber { number } => {
+                if let (Some(viewer), Ok(number)) = (&mut self.viewer, number.trim().parse::<usize>()) {
+                    viewer.go_to_page(number.saturating_sub(1));
+                }
+            }
+            Dialog::Properties { .. } | Dialog::About | Dialog::Folders => {}
         }
     }
 }
@@ -98,6 +154,9 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             }
             buttons(ui, "Poser", !text.trim().is_empty())
         }
+        Dialog::PageNumber { number } => one_line(ui, "Aller à la page", "Numéro de la page", number, "Afficher"),
+        // Traité par `folder_manager`, qui agit tout de suite.
+        Dialog::Folders => Outcome::Cancel,
         Dialog::About => {
             ui.heading("Liasse");
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));

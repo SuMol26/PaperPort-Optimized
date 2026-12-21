@@ -10,6 +10,7 @@ recherche) avec un code et une identité visuelle originaux.
 
 - **Bureau** : vos dossiers Windows tels quels, en vignettes ou en liste, avec couleurs.
   Un document se glisse dans un dossier pour le déplacer, sur un autre pour les empiler.
+- **Ruban** : les onglets de PaperPort 14, et leurs boutons dans le même ordre.
 - **Import** : PDF, JPEG, PNG, TIFF (y compris plusieurs pages), BMP, GIF, WebP.
 - **Visionneuse** : zoom, volet des pages, recherche surlignée, PDF protégés en lecture.
 - **Pages** : empiler, séparer, déplacer, tourner, insérer, extraire, supprimer.
@@ -43,6 +44,8 @@ cargo run --release -p liasse-core --example mesures
 ## Organisation
 
 - `crates/liasse-core` : documents, fichiers, rendu, index. Aucune interface.
+- `crates/liasse-paint` : dessin de la fenêtre par le processeur, sans carte graphique ;
+  seules les zones qui changent sont recalculées.
 - `crates/liasse` : interface (egui). `command.rs` liste toutes les commandes ; le ruban,
   les menus et les raccourcis en découlent.
 

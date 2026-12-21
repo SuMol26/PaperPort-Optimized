@@ -1778,7 +1778,7 @@ dependencies = [
 
 [[package]]
 name = "liasse"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1803,7 +1803,7 @@ dependencies = [
 
 [[package]]
 name = "liasse-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -1821,7 +1821,7 @@ dependencies = [
 
 [[package]]
 name = "liasse-paint"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "egui",
 ]

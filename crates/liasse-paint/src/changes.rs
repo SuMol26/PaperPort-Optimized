@@ -15,7 +15,7 @@ const MOST: usize = 6;
 
 /// Pixels qu'une forme peut toucher.
 pub fn bounds(shape: &ClippedShape, scale: f32, whole: Area) -> Area {
-    let rect = shape.shape.visual_bounding_rect();
+    let rect = shape.transform_after_tessellation * shape.shape.visual_bounding_rect();
     if !(rect.min.x <= rect.max.x && rect.min.y <= rect.max.y) {
         return Area { left: 0, top: 0, right: 0, bottom: 0 };
     }
@@ -46,7 +46,9 @@ fn same_shape(a: &Shape, b: &Shape) -> bool {
 }
 
 fn same(a: &ClippedShape, b: &ClippedShape) -> bool {
-    a.clip_rect == b.clip_rect && same_shape(&a.shape, &b.shape)
+    a.clip_rect == b.clip_rect
+        && a.transform_after_tessellation == b.transform_after_tessellation
+        && same_shape(&a.shape, &b.shape)
 }
 
 /// Apparie les formes identiques en gardant leur ordre ; tout le reste est à redessiner.

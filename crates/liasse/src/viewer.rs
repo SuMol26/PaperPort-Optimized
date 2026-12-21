@@ -56,6 +56,7 @@ impl Tool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zoom {
     Width,
+    Height,
     Page,
     /// 1.0 : taille réelle sur un écran à 96 points par pouce.
     Factor(f32),
@@ -517,6 +518,7 @@ impl Viewer {
         }
         let scale = match self.zoom {
             Zoom::Width => (view.x - 2.0 * MARGIN - 10.0) / widest,
+            Zoom::Height => (view.y - 2.0 * GAP) / sizes[self.current].y,
             Zoom::Page => {
                 let s = sizes[self.current];
                 ((view.x - 2.0 * MARGIN) / s.x).min((view.y - 2.0 * GAP) / s.y)

@@ -162,7 +162,8 @@ fn dropping_a_document_on_another_stacks_them_and_undo_splits_them() {
 fn documents_are_stacked_in_the_order_they_were_chosen() {
     let mut s = Session::start();
     s.click("alpha");
-    s.click("Séparer");
+    s.click("Objet");
+    s.click("Défaire la pile");
     s.idle();
     s.until("trois pages", |s| s.ui.query_by_label("alpha - page 3").is_some());
     assert!(!s.docs.join("alpha.pdf").exists());
@@ -172,7 +173,7 @@ fn documents_are_stacked_in_the_order_they_were_chosen() {
         s.ui.get_by_label(page).click_modifiers(Modifiers::COMMAND);
         s.ui.run_steps(3);
     }
-    s.click("Empiler");
+    s.click("Combiner les objets");
     s.idle();
     // Les pages séparées redonnent un document du même nom.
     let doc = pages::open(&s.docs.join("alpha.pdf")).unwrap();
@@ -216,7 +217,7 @@ fn pages_are_moved_and_deleted_from_the_side_panel() {
     let mut s = Session::start();
     s.open("alpha");
     s.click("Page 3");
-    s.click("Supprimer");
+    s.click("Supprimer la page");
     s.idle();
     assert_eq!(s.page_count("alpha.pdf"), 2);
     s.until("deux pages", |s| s.ui.query_by_label("Page 3").is_none());
@@ -226,6 +227,44 @@ fn pages_are_moved_and_deleted_from_the_side_panel() {
     let doc = pages::open(&s.docs.join("alpha.pdf")).unwrap();
     let first = doc.page_iter().next().unwrap();
     assert!(String::from_utf8_lossy(&doc.get_page_content(first)).contains("page deux"));
+}
+
+#[test]
+fn documents_are_cut_and_pasted_into_another_folder() {
+    let mut s = Session::start();
+    std::fs::create_dir(s.docs.join("archives")).unwrap();
+    s.click("alpha");
+    s.click("Édition");
+    s.click("Couper");
+    let archives = s.docs.join("archives");
+    s.app_mut().go_to(archives.clone());
+    s.ui.run_steps(3);
+    s.click("Coller");
+    s.idle();
+    assert!(archives.join("alpha.pdf").exists() && !s.docs.join("alpha.pdf").exists());
+    s.click("Bureau");
+    s.click("Précédent");
+    assert_eq!(s.app().desktop.folder.as_ref(), Some(&s.docs));
+    s.click("Édition");
+    s.click("Annuler");
+    s.idle();
+    assert!(s.docs.join("alpha.pdf").exists());
+}
+
+#[test]
+fn the_next_document_opens_without_going_back_to_the_desktop() {
+    let mut s = Session::start();
+    s.open("alpha");
+    s.click("Affichage");
+    s.click("Objet suivant");
+    let beta = s.docs.join("beta.pdf");
+    s.until("beta ouvert", |s| s.app().viewer.as_ref().is_some_and(|v| v.ready() && v.path == beta));
+    // Toujours sur le même onglet, d'où l'on revient au document précédent.
+    s.click("Objet précédent");
+    let alpha = s.docs.join("alpha.pdf");
+    s.until("alpha ouvert", |s| s.app().viewer.as_ref().is_some_and(|v| v.ready() && v.path == alpha));
+    s.click("Afficher le bureau");
+    assert!(s.app().viewer.is_none());
 }
 
 /// Une fenêtre sans écran, dessinée par `liasse-paint` comme la vraie.
@@ -268,20 +307,22 @@ impl Offscreen {
         };
         let start = Instant::now();
         let app = &mut self.app;
-        let output = self.ctx.run_ui(input, |ui| {
+        let mut output = self.ctx.run_ui(input, |ui| {
             app.logic(ui.ctx());
             app.ui(ui);
         });
         let interface = start.elapsed();
         let scale = output.pixels_per_point;
-        [(&mut self.partial, true), (&mut self.whole, false)].map(|((painter, pixels), kept)| {
+        let times = [(&mut self.partial, true), (&mut self.whole, false)].map(|((painter, pixels), kept)| {
             let start = Instant::now();
             let target = Target { pixels, width: SIZE.0, height: SIZE.1, kept };
             painter.paint(target, output.shapes.clone(), &output.textures_delta, scale, |shapes| {
                 self.ctx.tessellate(shapes, scale)
             });
             interface + start.elapsed()
-        })
+        });
+        output.textures_delta.clear();
+        times
     }
 
     fn check(&self, what: &str) {

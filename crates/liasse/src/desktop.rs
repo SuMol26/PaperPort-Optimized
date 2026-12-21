@@ -36,6 +36,8 @@ pub struct Desktop {
     scroll_to: Option<usize>,
     columns: usize,
     sorted: Option<(SortBy, bool)>,
+    /// Dossiers visités avant celui-ci.
+    visited: Vec<PathBuf>,
 }
 
 impl Desktop {
@@ -46,6 +48,7 @@ impl Desktop {
             self.anchor = None;
             self.loaded = false;
             self.error = None;
+            self.visited.extend(self.folder.take());
         }
         self.folder = Some(folder);
     }
@@ -87,6 +90,34 @@ impl Desktop {
         if settings.descending {
             self.items.reverse();
         }
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        !self.visited.is_empty()
+    }
+
+    /// Dossier précédent, retiré de l'historique.
+    pub fn go_back(&mut self) -> Option<PathBuf> {
+        let folder = self.visited.pop()?;
+        // `go_to` l'ajouterait sinon à l'historique.
+        self.folder = None;
+        Some(folder)
+    }
+
+    /// Document voisin de celui-ci dans l'ordre du bureau.
+    pub fn neighbour(&self, path: &Path, forward: bool) -> Option<PathBuf> {
+        let at = self.items.iter().position(|i| i.path == path)?;
+        let viewable = |i: &&Item| i.kind.viewable();
+        let found = if forward {
+            self.items[at + 1..].iter().find(viewable)
+        } else {
+            self.items[..at].iter().rev().find(viewable)
+        };
+        found.map(|i| i.path.clone())
+    }
+
+    pub fn select_none(&mut self) {
+        self.selected.clear();
     }
 
     pub fn select_all(&mut self) {
@@ -138,7 +169,7 @@ impl Desktop {
             text += &format!("   {} choisi{} ({})", self.selected.len(),
                 if self.selected.len() > 1 { "s" } else { "" }, file_size(size));
             if self.selected.len() > 1 {
-                text += "   « Empiler » les réunit dans l'ordre des numéros. Ctrl + clic pour choisir cet ordre.";
+                text += "   « Combiner les objets » les réunit dans l'ordre des numéros. Ctrl + clic pour choisir cet ordre.";
             }
         }
         text
@@ -195,8 +226,9 @@ impl Desktop {
     }
 }
 
-const ITEM_MENU: [&[Command]; 4] = [
+const ITEM_MENU: [&[Command]; 5] = [
     &[Command::Open, Command::OpenExternal, Command::Reveal],
+    &[Command::Copy, Command::Cut, Command::CopyTo, Command::MoveTo],
     &[Command::Stack, Command::Unstack, Command::ToPdf],
     &[Command::RotateLeft, Command::RotateRight],
     &[Command::Rename, Command::Properties, Command::Duplicate, Command::Delete],
@@ -226,7 +258,7 @@ impl App {
                 empty(ui, ph::FOLDER_DASHED, "Ce dossier n'est pas accessible", error);
             } else if self.desktop.items.is_empty() {
                 if self.desktop.folder.is_none() {
-                    empty(ui, ph::FOLDER_OPEN, "Aucun dossier affiché", "Ajoutez un dossier depuis l'onglet Bureau.");
+                    empty(ui, ph::FOLDER_OPEN, "Aucun dossier affiché", "Ajoutez un dossier : onglet Outils, « Gestionnaire de dossiers ».");
                 } else if self.desktop.loaded {
                     empty(ui, ph::FILES, "Ce dossier est vide", "Déposez ici des PDF ou des images, ou utilisez « Importer ».");
                 }

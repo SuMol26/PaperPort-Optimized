@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/liasse-core", "crates/liasse-paint", "crates/liasse"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -17,6 +17,10 @@ liasse-core = { path = "crates/liasse-core" }
 liasse-paint = { path = "crates/liasse-paint" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Le dessin de la fenêtre reste utilisable pendant le développement.
+[profile.dev.package.liasse-paint]
+opt-level = 3
 
 [profile.release]
 lto = "thin"
