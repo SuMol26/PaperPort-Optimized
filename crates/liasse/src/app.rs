@@ -97,6 +97,8 @@ pub struct App {
     toasts: Vec<Toast>,
     indexing: usize,
     now: f64,
+    /// Ce qui dessine la fenêtre, pour l'indiquer dans « À propos ».
+    pub graphics: String,
 }
 
 impl App {
@@ -139,6 +141,7 @@ impl App {
             toasts: Vec::new(),
             indexing: 0,
             now: 0.0,
+            graphics: "OpenGL".into(),
         };
         app.apply_theme(ctx);
         ctx.set_zoom_factor(app.settings.interface_scale.clamp(SCALES[0], SCALES[SCALES.len() - 1]));
@@ -339,7 +342,9 @@ impl App {
                 self.toasts.retain(|t| t.error);
                 self.toast(format!("Taille de l'affichage : {:.0} %", self.settings.interface_scale * 100.0), false);
             }
-            About => self.dialog = Some(Dialog::About),
+            About => self.dialog = {
+                Some(Dialog::About { graphics: self.graphics.clone(), start: None, frames: 0, average: None })
+            },
             Open => self.open(targets[0].clone()),
             OpenExternal => self.open_external(&targets[0]),
             Reveal => {
@@ -1043,9 +1048,6 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        // Provisoire : durée de chaque image, pour la machine de test.
-        let start = std::time::Instant::now();
-        let previous = _frame.info().cpu_usage;
         self.thumbs.begin_frame();
         let ctx = ui.ctx().clone();
         let p = theme::palette(&ctx);
@@ -1073,11 +1075,6 @@ impl eframe::App for App {
             if let Err(e) = self.settings.save(&self.data) {
                 self.toast(format!("Les réglages n'ont pas pu être enregistrés : {e:#}"), true);
             }
-        }
-        if std::env::var_os("LIASSE_JOURNAL").is_some() {
-            let causes: Vec<_> = ctx.repaint_causes().iter().map(|c| format!("{}:{}", c.file.rsplit(['/', '\\']).next().unwrap_or(""), c.line)).collect();
-            eprintln!("IMAGE {:.3} interface {:.1} ms, image precedente {:.1} ms, {causes:?}",
-                ctx.input(|i| i.time), start.elapsed().as_secs_f64() * 1e3, previous.unwrap_or(0.0) * 1e3);
         }
     }
 

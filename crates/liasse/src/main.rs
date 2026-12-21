@@ -33,6 +33,8 @@ fn start(renderer: eframe::Renderer) -> eframe::Result {
             .with_min_inner_size([760.0, 480.0])
             .with_icon(widgets::app_icon()),
         renderer,
+        // Invisible sur nos couleurs unies, et calculé pour chaque point de la fenêtre.
+        dithering: std::env::var_os("LIASSE_TRAMAGE").is_some(),
         #[cfg(windows)]
         wgpu_options: graphics(),
         ..Default::default()
@@ -42,11 +44,12 @@ fn start(renderer: eframe::Renderer) -> eframe::Result {
         options,
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
+            #[cfg_attr(not(windows), allow(unused_mut))]
+            let mut app = app::App::new(&cc.egui_ctx, settings::data_folder())?;
             #[cfg(windows)]
             if let Some(state) = &cc.wgpu_render_state {
-                eprintln!("CARTE {:?}", state.adapter.get_info());
+                app.graphics = state.adapter.get_info().name;
             }
-            let app = app::App::new(&cc.egui_ctx, settings::data_folder())?;
             // Un document passé en argument (« Ouvrir avec ») s'ouvre directement.
             Ok(Box::new(app.with_document(std::env::args_os().nth(1))))
         }),
@@ -58,18 +61,9 @@ fn start(renderer: eframe::Renderer) -> eframe::Result {
 #[cfg(windows)]
 fn graphics() -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup};
-    // Provisoire : départage les modes d'affichage sur la machine de test.
-    let mode = std::env::var("LIASSE_PRESENTATION").unwrap_or_default();
-    if mode == "avant" {
-        return WgpuConfiguration::default();
-    }
     let mut options = WgpuConfiguration {
         surface: SurfaceConfig {
-            present_mode: match mode.as_str() {
-                "attente" => wgpu::PresentMode::Fifo,
-                "remplace" => wgpu::PresentMode::Mailbox,
-                _ => wgpu::PresentMode::Immediate,
-            },
+            present_mode: wgpu::PresentMode::AutoNoVsync,
             desired_maximum_frame_latency: Some(1),
         },
         ..Default::default()
