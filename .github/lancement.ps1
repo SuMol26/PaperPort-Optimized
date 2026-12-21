@@ -1,5 +1,6 @@
 # Lance le programme livré sur un vrai Windows, photographie l'écran et relève la mémoire.
 $ErrorActionPreference = 'Stop'
+. ./.github/fenetre.ps1
 Remove-Item Env:LIASSE_PDFIUM_DIR
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 New-Item -ItemType Directory -Force captures, essai/reglages | Out-Null
@@ -13,12 +14,7 @@ function Test-App($name, $arguments) {
     if ($arguments) { $start.ArgumentList = $arguments }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $app = Start-Process @start
-    while (-not $app.HasExited -and $app.MainWindowHandle -eq 0 -and $clock.Elapsed.TotalSeconds -lt 60) {
-        Start-Sleep -Milliseconds 10
-        $app.Refresh()
-    }
-    if ($app.HasExited) { throw "Le programme s'est arrêté (code $($app.ExitCode))." }
-    if ($app.MainWindowHandle -eq 0) { throw "Aucune fenêtre après 60 secondes." }
+    Wait-Window $app | Out-Null
     $opened = $clock.ElapsedMilliseconds
     Start-Sleep -Seconds 12
     $app.Refresh()

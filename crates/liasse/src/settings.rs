@@ -48,6 +48,8 @@ pub struct Settings {
     pub descending: bool,
     pub thumb_size: f32,
     pub show_folders: bool,
+    /// Agrandissement de toute l'interface.
+    pub interface_scale: f32,
     /// Barre d'accès rapide.
     pub quick: Vec<Command>,
     pub annotation_color: [u8; 3],
@@ -66,6 +68,7 @@ impl Default for Settings {
             descending: false,
             thumb_size: 168.0,
             show_folders: true,
+            interface_scale: 1.0,
             quick: vec![Command::Import, Command::Undo],
             annotation_color: [0xFF, 0xD5, 0x3D],
             line_width: 2.0,

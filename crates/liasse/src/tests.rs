@@ -143,6 +143,32 @@ fn dropping_a_document_on_another_stacks_them_and_undo_splits_them() {
 }
 
 #[test]
+fn documents_are_stacked_in_the_order_they_were_chosen() {
+    let mut s = Session::start();
+    s.click("alpha");
+    s.click("Séparer");
+    s.idle();
+    s.until("trois pages", |s| s.ui.query_by_label("alpha - page 3").is_some());
+    assert!(!s.docs.join("alpha.pdf").exists());
+    // Page 3, puis 1, puis 2.
+    s.click("alpha - page 3");
+    for page in ["alpha - page 1", "alpha - page 2"] {
+        s.ui.get_by_label(page).click_modifiers(Modifiers::COMMAND);
+        s.ui.run_steps(3);
+    }
+    s.click("Empiler");
+    s.idle();
+    // Les pages séparées redonnent un document du même nom.
+    let doc = pages::open(&s.docs.join("alpha.pdf")).unwrap();
+    let texts: Vec<_> =
+        doc.page_iter().map(|p| String::from_utf8_lossy(&doc.get_page_content(p)).into_owned()).collect();
+    for (text, expected) in texts.iter().zip(["page trois", "facture", "page deux"]) {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert_eq!((texts.len(), s.docs.join("alpha - page 1.pdf").exists()), (3, false));
+}
+
+#[test]
 fn highlighting_is_written_to_the_file_and_can_be_undone() {
     let mut s = Session::start();
     s.open("alpha");

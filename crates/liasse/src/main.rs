@@ -33,6 +33,8 @@ fn start(renderer: eframe::Renderer) -> eframe::Result {
             .with_min_inner_size([760.0, 480.0])
             .with_icon(widgets::app_icon()),
         renderer,
+        #[cfg(windows)]
+        wgpu_options: graphics(),
         ..Default::default()
     };
     eframe::run_native(
@@ -45,4 +47,23 @@ fn start(renderer: eframe::Renderer) -> eframe::Result {
             Ok(Box::new(app.with_document(std::env::args_os().nth(1))))
         }),
     )
+}
+
+/// Les réglages d'origine visent les jeux : deux images d'avance et la carte la plus
+/// puissante. Une image d'avance se voit, sous la souris comme en déplaçant la fenêtre.
+#[cfg(windows)]
+fn graphics() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup};
+    let mut options = WgpuConfiguration {
+        surface: SurfaceConfig {
+            present_mode: wgpu::PresentMode::AutoNoVsync,
+            desired_maximum_frame_latency: Some(1),
+        },
+        ..Default::default()
+    };
+    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+        // La puce graphique qui pilote l'écran : pas de copie d'une carte à l'autre.
+        setup.power_preference = wgpu::PowerPreference::LowPower;
+    }
+    options
 }

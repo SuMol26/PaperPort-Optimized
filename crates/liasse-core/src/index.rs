@@ -23,6 +23,7 @@ pub struct Record {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub path: PathBuf,
+    pub stamp: Stamp,
     pub pages: u32,
     /// Extrait autour du texte trouvé. Le passage trouvé est entre `\u{1}` et `\u{2}`.
     pub snippet: String,
@@ -126,7 +127,8 @@ impl Index {
         }
         let filter = vec!["substr(item.path,1,length(?))=?"; scope.len()].join(" OR ");
         let sql = format!(
-            "SELECT item.path, item.pages, snippet(fts, -1, char(1), char(2), '…', 16)
+            "SELECT item.path, item.pages, snippet(fts, -1, char(1), char(2), '…', 16),
+                    item.mtime, item.size
              FROM fts JOIN item ON item.id=fts.rowid
              WHERE fts MATCH ? AND ({filter})
              ORDER BY bm25(fts, 10, 8, 4, 4, 6, 3, 1) LIMIT ?"
@@ -146,6 +148,7 @@ impl Index {
                     path: PathBuf::from(r.get::<_, String>(0)?),
                     pages: r.get(1)?,
                     snippet: r.get(2)?,
+                    stamp: Stamp { mtime: r.get(3)?, size: r.get::<_, i64>(4)? as u64 },
                 })
             })?
             .collect::<Result<_, _>>()?;

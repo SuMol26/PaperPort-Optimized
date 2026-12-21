@@ -78,3 +78,7 @@ jobs:
             captures/
             mesures.md
           if-no-files-found: ignore
+
+      - name: Fluidité
+        shell: pwsh
+        run: ./.github/fluidite.ps1

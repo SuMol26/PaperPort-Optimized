@@ -1,7 +1,9 @@
 //! Catalogue des commandes. Ajouter une option à l'application, c'est ajouter une ligne
 //! ici et son action dans `App::execute` : ruban, menus et raccourcis en découlent.
 
-use eframe::egui::{Key, KeyboardShortcut, Modifiers};
+use std::collections::HashSet;
+
+use eframe::egui::{Color32, Key, KeyboardShortcut, Modifiers};
 use egui_phosphor::regular as ph;
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +18,7 @@ pub enum Command {
     ViewDetails,
     ToggleFolders,
     ToggleTheme,
+    Enlarge,
     About,
     Open,
     OpenExternal,
@@ -72,7 +75,7 @@ impl Command {
     pub fn spec(self) -> Spec {
         use Command::*;
         let (label, icon, hint, shortcut): (_, _, _, Option<(Modifiers, Key)>) = match self {
-            Import => ("Importer", ph::DOWNLOAD_SIMPLE, "Copier des documents dans ce dossier", Some((CTRL, Key::I))),
+            Import => ("Importer", ph::FILE_ARROW_DOWN, "Copier des documents dans ce dossier", Some((CTRL, Key::I))),
             NewFolder => ("Nouveau dossier", ph::FOLDER_PLUS, "Créer un dossier ici", Some((Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::N))),
             AddRoot => ("Ajouter un dossier", ph::FOLDER_OPEN, "Afficher un dossier existant, sans rien déplacer", None),
             Undo => ("Annuler", ph::ARROW_COUNTER_CLOCKWISE, "Annuler la dernière opération sur les fichiers", Some((CTRL, Key::Z))),
@@ -81,6 +84,7 @@ impl Command {
             ViewDetails => ("Détails", ph::LIST_BULLETS, "Afficher la liste détaillée", None),
             ToggleFolders => ("Dossiers", ph::SIDEBAR_SIMPLE, "Afficher ou masquer le volet des dossiers", Some((NONE, Key::F9))),
             ToggleTheme => ("Clair / sombre", ph::CIRCLE_HALF, "Changer de thème", None),
+            Enlarge => ("Texte plus grand", ph::TEXT_AA, "Agrandir tout : boutons, icônes et textes. Après 150 %, revient à la taille normale", None),
             About => ("À propos", ph::INFO, "Version et licences", None),
             Open => ("Ouvrir", ph::EYE, "Ouvrir dans la visionneuse", None),
             OpenExternal => ("Ouvrir ailleurs", ph::ARROW_SQUARE_OUT, "Ouvrir avec le programme associé", Some((CTRL, Key::Enter))),
@@ -125,23 +129,47 @@ impl Command {
         Spec { label, icon, hint, shortcut: shortcut.map(|(m, k)| KeyboardShortcut::new(m, k)) }
     }
 
+    /// Couleur de l'icône : une par famille d'actions, pour les reconnaître sans lire.
+    pub fn tint(self) -> Color32 {
+        use Command::*;
+        let [r, g, b] = match self {
+            NewFolder | AddRoot | Reveal | ToggleFolders | ToolHighlight | ToolNote => [0xFF, 0xC4, 0x3D],
+            Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
+            Import | InsertPages | NextPage | PreviousPage | Back | MovePageUp | MovePageDown => [0x4F, 0xB8, 0x6B],
+            Stack | Unstack | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
+            Undo | RotateLeft | RotateRight | Refresh | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
+            Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
+            _ => [0x6F, 0xAE, 0xF0],
+        };
+        Color32::from_rgb(r, g, b)
+    }
+
+    /// Icône faite de seuls traits : c'est le trait qui porte la couleur.
+    pub fn line_icon(self) -> bool {
+        use Command::*;
+        matches!(
+            self,
+            Undo | Refresh | RotateLeft | RotateRight | MovePageUp | MovePageDown | PreviousPage | NextPage | Back
+                | FitWidth | ToolArrow | ToolLine
+        )
+    }
+
     /// Essayées dans cet ordre : les combinaisons les plus longues d'abord, sinon
     /// Ctrl+Maj+E déclencherait aussi Ctrl+E.
     pub fn with_shortcuts() -> impl Iterator<Item = (Command, KeyboardShortcut)> {
         let mut all: Vec<_> = TABS
             .iter()
             .flat_map(|t| t.groups)
-            
             .flat_map(|g| g.iter())
             .filter_map(|&c| Some((c, c.spec().shortcut?)))
             .collect();
         all.sort_by_key(|(_, s)| !s.modifiers.shift);
-        all.dedup();
+        // Une commande peut figurer dans plusieurs onglets.
+        let mut seen = HashSet::new();
+        all.retain(|(command, _)| seen.insert(*command));
         all.into_iter()
     }
 }
-
-
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -167,7 +195,8 @@ pub const TABS: &[TabSpec] = {
             name: "Bureau",
             groups: &[
                 &[Import, NewFolder, AddRoot],
-                &[ViewThumbnails, ViewDetails, ToggleFolders, ToggleTheme],
+                &[Open, Stack, Unstack, Delete],
+                &[ViewThumbnails, ViewDetails, ToggleFolders, Enlarge, ToggleTheme],
                 &[Undo, Refresh, SelectAll, About],
             ],
         },

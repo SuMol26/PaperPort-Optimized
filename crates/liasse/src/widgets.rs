@@ -120,32 +120,54 @@ pub fn paint_document(painter: &Painter, area: Rect, thumb: Option<&Thumb>, path
     }
 }
 
-/// Bouton du ruban : l'icône au-dessus de son nom.
+/// Icône en deux tons : la forme pleine en couleur, son contour par-dessus.
+pub fn paint_icon(painter: &Painter, center: egui::Pos2, size: f32, command: Command, enabled: bool) {
+    let p = theme::palette(painter.ctx());
+    let (fill, line) = match enabled {
+        true if command.line_icon() => (Color32::TRANSPARENT, command.tint().lerp_to_gamma(p.text, 0.35)),
+        true => (command.tint(), p.text),
+        false => (p.line, p.muted.gamma_multiply(0.6)),
+    };
+    let icon = command.spec().icon;
+    let solid = FontId::new(size, egui::FontFamily::Name(theme::SOLID.into()));
+    painter.text(center, Align2::CENTER_CENTER, icon, solid, fill);
+    painter.text(center, Align2::CENTER_CENTER, icon, FontId::proportional(size), line);
+}
+
+/// Fond d'un bouton : l'arrivée de la souris doit se voir d'un coup d'œil.
+fn button_background(ui: &Ui, rect: Rect, response: &egui::Response, enabled: bool, active: bool) {
+    let p = theme::palette(ui.ctx());
+    if enabled && (active || response.hovered()) {
+        ui.painter().rect_filled(rect, 6.0, p.accent_soft);
+    }
+    if enabled && (response.hovered() || response.has_focus()) {
+        ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+    }
+}
+
+/// Coupe un nom long en deux lignes aussi égales que possible.
+fn two_lines(label: &str) -> String {
+    let middle = label.len() / 2;
+    match label.match_indices(' ').min_by_key(|(i, _)| i.abs_diff(middle)) {
+        Some((i, _)) if label.chars().count() > 10 => format!("{}\n{}", &label[..i], &label[i + 1..]),
+        _ => label.to_owned(),
+    }
+}
+
+/// Bouton du ruban : une grande icône au-dessus de son nom.
 pub fn ribbon_button(ui: &mut Ui, command: Command, enabled: bool, active: bool) -> egui::Response {
     let p = theme::palette(ui.ctx());
     let spec = command.spec();
-    let color = if enabled { p.text } else { p.muted.gamma_multiply(0.55) };
-    let label = ui.painter().layout_no_wrap(spec.label.into(), FontId::proportional(11.5), color);
-    let size = vec2(label.size().x.max(34.0) + 12.0, 50.0);
+    let color = if enabled { p.text } else { p.muted.gamma_multiply(0.75) };
+    let mut job = egui::text::LayoutJob::simple(two_lines(spec.label), FontId::proportional(13.0), color, f32::INFINITY);
+    job.halign = egui::Align::Center;
+    let label = ui.painter().layout_job(job);
+    let size = vec2(label.size().x.max(44.0) + 12.0, 80.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
-    if enabled && (active || response.hovered()) {
-        let fill = if active { p.accent_soft } else { p.raised };
-        ui.painter().rect_filled(rect, 5.0, fill);
-    }
-    if response.has_focus() {
-        ui.painter().rect_stroke(rect, 5.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
-    }
-    let icon_color = if enabled { p.accent } else { color };
-    ui.painter().text(
-        rect.center_top() + vec2(0.0, 17.0),
-        Align2::CENTER_CENTER,
-        spec.icon,
-        FontId::proportional(21.0),
-        icon_color,
-    );
-    let at = pos2(rect.center().x - label.size().x / 2.0, rect.bottom() - 18.0);
-    ui.painter().galley(at, label, color);
+    button_background(ui, rect, &response, enabled, active);
+    paint_icon(ui.painter(), rect.center_top() + vec2(0.0, 24.0), 34.0, command, enabled);
+    ui.painter().galley(pos2(rect.center().x, rect.top() + 43.0), label, color);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, spec.label));
     response.on_hover_ui(|ui| {
         ui.label(spec.hint);
@@ -155,6 +177,25 @@ pub fn ribbon_button(ui: &mut Ui, command: Command, enabled: bool, active: bool)
     })
 }
 
+/// Bouton de la barre d'accès rapide : l'icône seule.
+pub fn quick_button(ui: &mut Ui, command: Command, enabled: bool) -> egui::Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(38.0, 34.0), sense);
+    button_background(ui, rect, &response, enabled, false);
+    paint_icon(ui.painter(), rect.center(), 25.0, command, enabled);
+    let label = command.spec().label;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("Accès rapide : {label}")));
+    response.on_hover_text(label)
+}
+
+/// Rang d'un document dans la pile à venir.
+pub fn paint_rank(painter: &Painter, center: egui::Pos2, radius: f32, rank: usize) {
+    let p = theme::palette(painter.ctx());
+    painter.circle(center, radius, p.accent, Stroke::new(1.5, p.raised));
+    let size = if rank < 100 { radius * 1.15 } else { radius * 0.85 };
+    painter.text(center, Align2::CENTER_CENTER, rank, FontId::proportional(size), p.panel);
+}
+
 pub fn shortcut_text(ctx: &Context, shortcut: &egui::KeyboardShortcut) -> String {
     ctx.format_shortcut(shortcut).replace("Shift", "Maj").replace("Delete", "Suppr")
 }
@@ -162,7 +203,8 @@ pub fn shortcut_text(ctx: &Context, shortcut: &egui::KeyboardShortcut) -> String
 /// Commande dans un menu contextuel.
 pub fn menu_item(ui: &mut Ui, command: Command, enabled: bool) -> bool {
     let spec = command.spec();
-    let mut button = egui::Button::new(format!("{}  {}", spec.icon, spec.label)).frame_when_inactive(false);
+    let icon = egui::RichText::new(spec.icon).size(20.0);
+    let mut button = egui::Button::new((icon, spec.label)).frame_when_inactive(false);
     if let Some(shortcut) = spec.shortcut {
         button = button.shortcut_text(shortcut_text(ui.ctx(), &shortcut));
     }

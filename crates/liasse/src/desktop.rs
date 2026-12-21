@@ -1,6 +1,6 @@
 //! Bureau : arbre des dossiers, vignettes, liste détaillée, résultats de recherche.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
@@ -17,7 +17,7 @@ use crate::command::Command;
 use crate::scan::{Listing, Request};
 use crate::settings::{Settings, SortBy, ViewMode, paperport_folder};
 use crate::theme;
-use crate::widgets::{date, file_size, menu_item, paint_document, rounded};
+use crate::widgets::{date, file_size, menu_item, paint_document, paint_rank, rounded};
 
 /// Éléments en cours de glissement.
 pub struct Dragged(pub Vec<PathBuf>);
@@ -28,7 +28,8 @@ pub struct Desktop {
     items: Vec<Item>,
     error: Option<String>,
     loaded: bool,
-    selected: HashSet<PathBuf>,
+    /// Éléments choisis, avec leur rang : c'est l'ordre dans lequel ils seront empilés.
+    selected: HashMap<PathBuf, usize>,
     anchor: Option<PathBuf>,
     pending: Vec<PathBuf>,
     expanded: HashSet<PathBuf>,
@@ -63,10 +64,13 @@ impl Desktop {
         }
         self.sort(settings);
         let present: HashSet<_> = self.items.iter().map(|i| i.path.clone()).collect();
-        self.selected.retain(|p| present.contains(p));
+        self.selected.retain(|p, _| present.contains(p));
+        self.renumber();
         if self.pending.iter().any(|p| present.contains(p)) {
-            self.selected = self.pending.drain(..).filter(|p| present.contains(p)).collect();
-            self.scroll_to = self.items.iter().position(|i| self.selected.contains(&i.path));
+            let pending = std::mem::take(&mut self.pending);
+            self.selected.clear();
+            self.select_more(pending.into_iter().filter(|p| present.contains(p)));
+            self.scroll_to = self.items.iter().position(|i| self.selected.contains_key(&i.path));
             self.anchor = self.scroll_to.map(|i| self.items[i].path.clone());
         }
     }
@@ -86,12 +90,12 @@ impl Desktop {
     }
 
     pub fn select_all(&mut self) {
-        self.selected = self.items.iter().map(|i| i.path.clone()).collect();
+        self.selected = self.items.iter().enumerate().map(|(i, item)| (item.path.clone(), i + 1)).collect();
     }
 
     pub fn select_only(&mut self, path: PathBuf) {
         self.anchor = Some(path.clone());
-        self.selected = HashSet::from([path]);
+        self.selected = HashMap::from([(path, 1)]);
     }
 
     /// Sélectionne ces éléments dès qu'ils apparaîtront dans le dossier.
@@ -100,21 +104,42 @@ impl Desktop {
     }
 
     pub fn selected_in_order(&self) -> Vec<PathBuf> {
-        if self.selected.len() == 1 {
-            // Peut venir d'un résultat de recherche, hors du dossier affiché.
-            return self.selected.iter().cloned().collect();
+        let mut ranked: Vec<_> = self.selected.iter().collect();
+        ranked.sort_unstable_by_key(|(_, rank)| **rank);
+        ranked.into_iter().map(|(path, _)| path.clone()).collect()
+    }
+
+    /// Ajoute à la sélection, à la suite de ce qui y est déjà.
+    fn select_more(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for path in paths {
+            let next = self.selected.len() + 1;
+            self.selected.entry(path).or_insert(next);
         }
-        self.items.iter().filter(|i| self.selected.contains(&i.path)).map(|i| i.path.clone()).collect()
+    }
+
+    /// Referme les trous laissés par les éléments retirés.
+    fn renumber(&mut self) {
+        for (i, path) in self.selected_in_order().into_iter().enumerate() {
+            self.selected.insert(path, i + 1);
+        }
+    }
+
+    /// Rang à montrer sur un élément, quand il y en a plusieurs.
+    fn rank(&self, path: &Path) -> Option<usize> {
+        self.selected.get(path).copied().filter(|_| self.selected.len() > 1)
     }
 
     pub fn status(&self) -> String {
         let count = |n: usize| format!("{n} élément{}", if n > 1 { "s" } else { "" });
         let mut text = count(self.items.len());
         let size: u64 =
-            self.items.iter().filter(|i| self.selected.contains(&i.path)).map(|i| i.stamp.size).sum();
+            self.items.iter().filter(|i| self.selected.contains_key(&i.path)).map(|i| i.stamp.size).sum();
         if !self.selected.is_empty() && size > 0 {
             text += &format!("   {} choisi{} ({})", self.selected.len(),
                 if self.selected.len() > 1 { "s" } else { "" }, file_size(size));
+            if self.selected.len() > 1 {
+                text += "   « Empiler » les réunit dans l'ordre des numéros. Ctrl + clic pour choisir cet ordre.";
+            }
         }
         text
     }
@@ -131,10 +156,13 @@ impl Desktop {
             if !modifiers.command {
                 self.selected.clear();
             }
-            self.selected.extend(self.items[range].iter().map(|i| i.path.clone()));
+            let paths: Vec<_> = self.items[range].iter().map(|i| i.path.clone()).collect();
+            self.select_more(paths);
         } else if modifiers.command {
-            if !self.selected.remove(&path) {
-                self.selected.insert(path.clone());
+            if self.selected.remove(&path).is_some() {
+                self.renumber();
+            } else {
+                self.select_more([path.clone()]);
             }
             self.anchor = Some(path);
         } else {
@@ -241,7 +269,7 @@ impl App {
         let current = self.desktop.folder.as_deref() == Some(path);
 
         let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 27.0), Sense::click());
+            ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
         let dropping = response.dnd_hover_payload::<Dragged>().is_some();
         if current || dropping || response.hovered() {
             let fill = if current || dropping { p.accent_soft } else { p.raised };
@@ -268,12 +296,12 @@ impl App {
             pos2(x + 28.0, rect.center().y),
             Align2::CENTER_CENTER,
             if current { ph::FOLDER_OPEN } else { ph::FOLDER },
-            FontId::proportional(18.0),
+            FontId::proportional(20.0),
             tint,
         );
         let name = name_of(path);
         let width = (rect.right() - x - 44.0).max(10.0);
-        let galley = elided(ui, &name, 13.5, p.text, width, 1);
+        let galley = elided(ui, &name, 15.0, p.text, width, 1);
         ui.painter().galley(pos2(x + 42.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Dossier {name}")));
 
@@ -352,7 +380,7 @@ impl App {
     }
 
     fn grid(&mut self, ui: &mut Ui) {
-        const LABEL: f32 = 40.0;
+        const LABEL: f32 = 46.0;
         const GAP: f32 = 10.0;
         let size = self.settings.thumb_size;
         let cell = vec2(size, size + LABEL);
@@ -394,7 +422,7 @@ impl App {
     fn grid_item(&mut self, ui: &mut Ui, index: usize, rect: Rect, response: &egui::Response) {
         let p = theme::palette(ui.ctx());
         let item = self.desktop.items[index].clone();
-        let selected = self.desktop.selected.contains(&item.path);
+        let selected = self.desktop.selected.contains_key(&item.path);
         let over = response.dnd_hover_payload::<Dragged>().filter(|d| !d.0.contains(&item.path));
         let can_stack = item.kind.viewable()
             && over.as_ref().is_some_and(|d| d.0.iter().all(|p| Kind::of(p).viewable()));
@@ -404,15 +432,18 @@ impl App {
         if selected || response.hovered() || can_stack {
             ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
         }
-        let image = Rect::from_min_max(rect.min + vec2(9.0, 9.0), rect.max - vec2(9.0, 42.0));
+        let image = Rect::from_min_max(rect.min + vec2(9.0, 9.0), rect.max - vec2(9.0, 48.0));
         let thumb = if item.kind.viewable() {
             self.thumbs.get(&thumb_key(&item.path, item.stamp))
         } else {
             None
         };
         paint_document(ui.painter(), image, thumb, &item.path, selected);
-        let galley = elided(ui, &item.name, 12.5, p.text, rect.width() - 14.0, 2);
-        let at = pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - 37.0);
+        if let Some(rank) = self.desktop.rank(&item.path) {
+            paint_rank(ui.painter(), rect.min + vec2(21.0, 21.0), 15.0, rank);
+        }
+        let galley = elided(ui, &item.name, 14.5, p.text, rect.width() - 14.0, 2);
+        let at = pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - 43.0);
         ui.painter().galley(at, galley, p.text);
         if can_stack {
             let text = format!("{}  Empiler", ph::STACK);
@@ -423,13 +454,13 @@ impl App {
 
     fn item_input(&mut self, ui: &mut Ui, index: usize, item: &Item, response: &egui::Response) {
         response.widget_info(|| {
-            let selected = self.desktop.selected.contains(&item.path);
+            let selected = self.desktop.selected.contains_key(&item.path);
             egui::WidgetInfo::selected(egui::Role::Button, true, selected, &item.name)
         });
         if response.clicked() {
             self.desktop.click(index, ui.input(|i| i.modifiers));
         }
-        let selected = self.desktop.selected.contains(&item.path);
+        let selected = self.desktop.selected.contains_key(&item.path);
         if (response.secondary_clicked() || response.drag_started()) && !selected {
             self.desktop.select_only(item.path.clone());
         }
@@ -476,7 +507,7 @@ impl App {
     }
 
     fn details(&mut self, ui: &mut Ui) {
-        const ROW: f32 = 34.0;
+        const ROW: f32 = 36.0;
         let p = theme::palette(ui.ctx());
         let width = ui.available_width() - 12.0;
         // Largeurs : nom, type, modification, taille.
@@ -495,7 +526,7 @@ impl App {
             };
             let color = if active || response.hovered() { p.text } else { p.muted };
             let text = format!("{label}  {arrow}");
-            ui.painter().text(rect.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(12.5), color);
+            ui.painter().text(rect.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(14.0), color);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Trier par {label}")));
             if response.clicked() {
                 self.settings.descending = active && !self.settings.descending;
@@ -513,13 +544,16 @@ impl App {
             for index in range {
                 let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click_and_drag());
                 let item = self.desktop.items[index].clone();
-                let selected = self.desktop.selected.contains(&item.path);
+                let selected = self.desktop.selected.contains_key(&item.path);
                 if selected || response.hovered() {
                     ui.painter().rect_filled(rect, 4.0, if selected { p.accent_soft } else { p.panel });
                 }
                 let icon = Rect::from_min_size(rect.min + vec2(6.0, 3.0), vec2(28.0, ROW - 6.0));
                 let thumb = if item.kind.viewable() { self.thumbs.get(&thumb_key(&item.path, item.stamp)) } else { None };
                 paint_document(ui.painter(), icon, thumb, &item.path, false);
+                if let Some(rank) = self.desktop.rank(&item.path) {
+                    paint_rank(ui.painter(), icon.center(), 12.0, rank);
+                }
                 let ext = item.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
                 let mut x = rect.left();
                 let cells = [
@@ -529,7 +563,7 @@ impl App {
                     (file_size(item.stamp.size), p.muted, 6.0),
                 ];
                 for ((text, color, pad), w) in cells.into_iter().zip(columns) {
-                    let galley = elided(ui, &text, 13.0, color, w - pad - 6.0, 1);
+                    let galley = elided(ui, &text, 14.5, color, w - pad - 6.0, 1);
                     ui.painter().galley(pos2(x + pad, rect.center().y - galley.size().y / 2.0), galley, color);
                     x += w;
                 }
@@ -542,7 +576,7 @@ impl App {
     }
 
     fn search_results(&mut self, ui: &mut Ui) {
-        const ROW: f32 = 92.0;
+        const ROW: f32 = 98.0;
         let p = theme::palette(ui.ctx());
         let Some(hits) = &self.search.hits else {
             ui.spinner();
@@ -566,26 +600,25 @@ impl App {
             for hit in &hits[range] {
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width() - 12.0, ROW), Sense::click());
-                let selected = self.desktop.selected.contains(&hit.path);
+                let selected = self.desktop.selected.contains_key(&hit.path);
                 let fill = if selected { p.accent_soft } else { p.panel };
                 ui.painter().rect_filled(rect, 6.0, fill);
                 if response.hovered() {
                     ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, p.accent), StrokeKind::Inside);
                 }
                 let image = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(66.0, ROW - 16.0));
-                let stamp = Stamp::of(&hit.path).unwrap_or_default();
-                let thumb = if Kind::of(&hit.path).viewable() { self.thumbs.get(&thumb_key(&hit.path, stamp)) } else { None };
+                let thumb = if Kind::of(&hit.path).viewable() { self.thumbs.get(&thumb_key(&hit.path, hit.stamp)) } else { None };
                 paint_document(ui.painter(), image, thumb, &hit.path, false);
                 let left = image.right() + 14.0;
                 let width = rect.right() - left - 12.0;
                 let name = name_of(&hit.path);
-                let galley = elided(ui, &name, 14.5, p.text, width, 1);
+                let galley = elided(ui, &name, 16.0, p.text, width, 1);
                 ui.painter().galley(pos2(left, rect.top() + 8.0), galley, p.text);
                 let place = hit.path.parent().map(name_of).unwrap_or_default();
-                let galley = elided(ui, &place, 12.0, p.muted, width, 1);
-                ui.painter().galley(pos2(left, rect.top() + 28.0), galley, p.muted);
+                let galley = elided(ui, &place, 13.5, p.muted, width, 1);
+                ui.painter().galley(pos2(left, rect.top() + 30.0), galley, p.muted);
                 let galley = snippet(ui, &hit.snippet, width, p);
-                ui.painter().galley(pos2(left, rect.top() + 48.0), galley, p.text);
+                ui.painter().galley(pos2(left, rect.top() + 50.0), galley, p.text);
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Résultat {name}")));
                 if response.clicked() {
                     self.desktop.select_only(hit.path.clone());
@@ -629,7 +662,7 @@ fn snippet(ui: &Ui, text: &str, width: f32, p: &theme::Palette) -> std::sync::Ar
     for (i, part) in clean.split(['\u{1}', '\u{2}']).enumerate() {
         let hit = i % 2 == 1;
         job.append(part, 0.0, egui::TextFormat {
-            font_id: FontId::proportional(12.5),
+            font_id: FontId::proportional(14.0),
             color: if hit { p.text } else { p.muted },
             background: if hit { p.accent_soft } else { Color32::TRANSPARENT },
             ..Default::default()

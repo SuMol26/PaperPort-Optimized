@@ -439,6 +439,17 @@ pub fn unstacked_names(stem: &str, count: usize) -> Vec<String> {
     (1..=count).map(|i| format!("{stem} - page {i:0digits$}")).collect()
 }
 
+/// Nom du document d'origine quand toutes ces pages viennent d'une même séparation.
+pub fn original_name(stems: &[String]) -> Option<&str> {
+    let origin = |stem: &str| -> Option<usize> {
+        let (name, number) = stem.rsplit_once(" - page ")?;
+        (!name.is_empty() && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(name.len())
+    };
+    let first = stems.first()?;
+    let name = &first[..origin(first)?];
+    stems.iter().all(|s| origin(s).is_some_and(|n| &s[..n] == name)).then_some(name)
+}
+
 /// Nombre d'objets de chaque type, pour les tests.
 #[doc(hidden)]
 pub fn census(doc: &Document) -> BTreeMap<String, usize> {
@@ -453,7 +464,16 @@ pub fn census(doc: &Document) -> BTreeMap<String, usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::move_order;
+    use super::{move_order, original_name, unstacked_names};
+
+    #[test]
+    fn separated_pages_know_their_origin() {
+        let mut stems = unstacked_names("Bail - page 2", 12);
+        assert_eq!(original_name(&stems), Some("Bail - page 2"));
+        stems.push("Facture".into());
+        assert_eq!(original_name(&stems), None);
+        assert_eq!(original_name(&["Bail - page 1".into(), "Loyer - page 2".into()]), None);
+    }
 
     #[test]
     fn moving_pages() {
