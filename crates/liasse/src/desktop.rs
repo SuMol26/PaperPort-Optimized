@@ -621,8 +621,10 @@ fn matched(snippet: &str) -> String {
 }
 
 fn snippet(ui: &Ui, text: &str, width: f32, p: &theme::Palette) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 2, ..Default::default() };
+    let mut job = egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping { max_width: width, max_rows: 2, ..Default::default() },
+        ..Default::default()
+    };
     let clean = text.replace(['\r', '\n'], " ");
     for (i, part) in clean.split(['\u{1}', '\u{2}']).enumerate() {
         let hit = i % 2 == 1;

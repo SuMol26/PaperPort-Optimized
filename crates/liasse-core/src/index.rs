@@ -210,10 +210,10 @@ mod tests {
                 .map(|h| h.path)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(find("recu habit", &root, Matching::Words), [a.clone()]);
+        assert_eq!(find("recu habit", &root, Matching::Words), std::slice::from_ref(&a));
         assert_eq!(find("REÇU", &root, Matching::Words).len(), 2);
         // « ab » n'est pas dans « a ».
-        assert_eq!(find("recu", &root.join("a"), Matching::Words), [a.clone()]);
+        assert_eq!(find("recu", &root.join("a"), Matching::Words), std::slice::from_ref(&a));
         assert_eq!(find("taxe d'habitation", &root, Matching::Phrase), [a]);
         assert!(find("habitation taxe", &root, Matching::Phrase).is_empty());
     }

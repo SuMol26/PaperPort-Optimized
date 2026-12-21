@@ -32,6 +32,13 @@ function Test-App($name, $arguments) {
     $image = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
     [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
     $image.Save("$PWD/captures/$name.png")
+    # Copie réduite dans le journal, pour voir l'écran sans télécharger les captures.
+    $small = New-Object System.Drawing.Bitmap $image, ([int]($screen.Width * 0.8)), ([int]($screen.Height * 0.8))
+    $buffer = New-Object IO.MemoryStream
+    $small.Save($buffer, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    Write-Host "::group::Capture $name (JPEG en base64)"
+    [Convert]::ToBase64String($buffer.ToArray()) -split '(.{4000})' | Where-Object { $_ } | ForEach-Object { Write-Host "CAPTURE $name $_" }
+    Write-Host '::endgroup::'
     $line = "| $name | fenêtre en $opened ms | $memory Mo | $cpu % d'un cœur au repos |"
     Write-Host $line
     $line | Add-Content $env:GITHUB_STEP_SUMMARY
