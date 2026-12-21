@@ -54,9 +54,18 @@ fn start(renderer: eframe::Renderer) -> eframe::Result {
 #[cfg(windows)]
 fn graphics() -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup};
+    // Provisoire : départage les modes d'affichage sur la machine de test.
+    let mode = std::env::var("LIASSE_PRESENTATION").unwrap_or_default();
+    if mode == "avant" {
+        return WgpuConfiguration::default();
+    }
     let mut options = WgpuConfiguration {
         surface: SurfaceConfig {
-            present_mode: wgpu::PresentMode::AutoNoVsync,
+            present_mode: match mode.as_str() {
+                "attente" => wgpu::PresentMode::Fifo,
+                "remplace" => wgpu::PresentMode::Mailbox,
+                _ => wgpu::PresentMode::Immediate,
+            },
             desired_maximum_frame_latency: Some(1),
         },
         ..Default::default()
