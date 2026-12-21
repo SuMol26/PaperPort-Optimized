@@ -98,7 +98,7 @@ $lines | ForEach-Object { Write-Host $_ }
 $lines | Add-Content $env:GITHUB_STEP_SUMMARY
 Stop-Process $process
 
-foreach ($tour in 1..4) {
+foreach ($tour in 1..5) {
     foreach ($mode in 'avant', 'attente', 'remplace', 'immediat') {
         $env:LIASSE_PRESENTATION = $mode
         $data = "$PWD/essai/reglages-fluidite-$mode"
@@ -109,7 +109,7 @@ foreach ($tour in 1..4) {
         $app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
         $w = Wait-Window $app
         [Fluidite]::Place($w)
-        Start-Sleep -Seconds $(if ($tour -eq 1) { 12 } else { 3 })
+        Start-Sleep -Seconds $(if ($tour -eq 1) { 10 } else { 2 })
         $app.Refresh(); $cpu = $app.TotalProcessorTime.TotalMilliseconds
         $line = "| $mode, tour $tour | survol $([Fluidite]::Survol($w, 15))"
         $app.Refresh(); $line += " | processeur $([int]($app.TotalProcessorTime.TotalMilliseconds - $cpu)) ms"
