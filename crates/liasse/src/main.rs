@@ -42,6 +42,10 @@ fn start(renderer: eframe::Renderer) -> eframe::Result {
         options,
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
+            #[cfg(windows)]
+            if let Some(state) = &cc.wgpu_render_state {
+                eprintln!("CARTE {:?}", state.adapter.get_info());
+            }
             let app = app::App::new(&cc.egui_ctx, settings::data_folder())?;
             // Un document passé en argument (« Ouvrir avec ») s'ouvre directement.
             Ok(Box::new(app.with_document(std::env::args_os().nth(1))))

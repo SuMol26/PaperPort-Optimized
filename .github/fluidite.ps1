@@ -98,15 +98,17 @@ $lines | ForEach-Object { Write-Host $_ }
 $lines | Add-Content $env:GITHUB_STEP_SUMMARY
 Stop-Process $process
 
-foreach ($tour in 1..5) {
-    foreach ($mode in 'avant', 'attente', 'remplace', 'immediat') {
+$env:LIASSE_JOURNAL = '1'
+Get-CimInstance Win32_Processor | ForEach-Object { Write-Host "PROCESSEUR $($_.Name), $($_.NumberOfLogicalProcessors) coeurs" }
+foreach ($tour in 1..2) {
+    foreach ($mode in 'avant', 'immediat') {
         $env:LIASSE_PRESENTATION = $mode
         $data = "$PWD/essai/reglages-fluidite-$mode"
         New-Item -ItemType Directory -Force $data | Out-Null
         $env:LIASSE_DATA_DIR = $data
         @{ roots = @(@{ path = $docs; color = 0 }); theme = 'Light' } | ConvertTo-Json -Depth 4 |
             Set-Content -Encoding utf8NoBOM "$data/reglages.json"
-        $app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
+        $app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru -RedirectStandardError "journal-$mode-$tour.txt"
         $w = Wait-Window $app
         [Fluidite]::Place($w)
         Start-Sleep -Seconds $(if ($tour -eq 1) { 10 } else { 2 })
@@ -117,5 +119,7 @@ foreach ($tour in 1..5) {
         Write-Host $line
         [Fluidite]::Ferme($w)
         if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
+        Get-Content "journal-$mode-$tour.txt" | Select-String CARTE | ForEach-Object { Write-Host $_ }
+        Get-Content "journal-$mode-$tour.txt" | Select-String IMAGE | Select-Object -Last 120 | Select-Object -First 45 | ForEach-Object { Write-Host $_ }
     }
 }
