@@ -1,0 +1,348 @@
+//! Vérifie les documents produits en les relisant avec PDFium, un autre moteur que
+//! celui qui les écrit. Demande `LIASSE_PDFIUM_DIR` (voir le README).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use liasse_core::annot::{self, Annotation, Edit, Shape};
+use liasse_core::engine::{Engine, Event, OpenError, PageKey, SearchQuery, ThumbKey};
+use liasse_core::geom::Rect;
+use liasse_core::index::Matching;
+use liasse_core::library::{History, Stamp};
+use liasse_core::pages::{self, Info};
+use liasse_core::pdfium;
+use lopdf::{Document, Object, Stream, dictionary};
+
+/// PDF dont les pages (200 × 300 points) portent chacune un texte. Les attributs
+/// communs sont sur le nœud parent, comme dans beaucoup de vrais fichiers.
+fn sample(path: &Path, texts: &[&str]) {
+    let mut doc = Document::with_version("1.5");
+    let root = doc.new_object_id();
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let kids: Vec<Object> = texts
+        .iter()
+        .map(|text| {
+            let content = format!("BT /F1 12 Tf 20 250 Td ({text}) Tj ET");
+            let content = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+            doc.add_object(dictionary! { "Type" => "Page", "Parent" => root, "Contents" => content })
+                .into()
+        })
+        .collect();
+    doc.objects.insert(
+        root,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Count" => kids.len() as i64, "Kids" => kids,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 300.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+    doc.trailer.set("Root", catalog);
+    doc.save(path).unwrap();
+}
+
+fn texts(bytes: &[u8]) -> Vec<String> {
+    let doc = pdfium::get().unwrap().load_pdf_from_byte_slice(bytes, None).unwrap();
+    doc.pages().iter().map(|p| p.text().unwrap().all().trim().to_owned()).collect()
+}
+
+fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.pdf"), dir.path().join("b.pdf"));
+    sample(&a, &["un", "deux", "trois"]);
+    sample(&b, &["quatre", "cinq"]);
+    (dir, a, b)
+}
+
+#[test]
+fn stack_then_unstack_gives_the_pages_back() {
+    let (dir, a, b) = setup();
+    let stacked = pages::stack(&[&a, &b]).unwrap();
+    assert_eq!(texts(&stacked), ["un", "deux", "trois", "quatre", "cinq"]);
+    let path = dir.path().join("pile.pdf");
+    std::fs::write(&path, &stacked).unwrap();
+    let parts = pages::unstack(&path).unwrap();
+    let parts: Vec<_> = parts.iter().map(|p| texts(p).join("|")).collect();
+    assert_eq!(parts, ["un", "deux", "trois", "quatre", "cinq"]);
+}
+
+#[test]
+fn delete_reorder_extract_insert() {
+    let (_dir, a, b) = setup();
+    assert_eq!(texts(&pages::delete(&a, &[1]).unwrap()), ["un", "trois"]);
+    assert!(pages::delete(&a, &[0, 1, 2]).is_err());
+    assert_eq!(texts(&pages::reorder(&a, &[2, 0, 1]).unwrap()), ["trois", "un", "deux"]);
+    assert!(pages::reorder(&a, &[0, 0, 1]).is_err());
+    assert_eq!(texts(&pages::extract(&a, &[2, 0]).unwrap()), ["trois", "un"]);
+    assert_eq!(
+        texts(&pages::insert_file(&a, &b, 1).unwrap()),
+        ["un", "quatre", "cinq", "deux", "trois"]
+    );
+}
+
+#[test]
+fn deleted_pages_really_leave_the_file() {
+    let (_dir, a, _) = setup();
+    let doc = Document::load_mem(&pages::delete(&a, &[1]).unwrap()).unwrap();
+    let left = doc.objects.values().any(|o| {
+        o.as_stream()
+            .and_then(|s| s.get_plain_content())
+            .is_ok_and(|c| c.windows(6).any(|w| w == b"(deux)"))
+    });
+    assert!(!left);
+}
+
+#[test]
+fn rotation_adds_up_and_survives_a_move() {
+    let (_dir, a, _) = setup();
+    let bytes = pages::rotate(&a, &[1], 90).unwrap();
+    std::fs::write(&a, bytes).unwrap();
+    std::fs::write(&a, pages::rotate(&a, &[1], 180).unwrap()).unwrap();
+    std::fs::write(&a, pages::reorder(&a, &[1, 0, 2]).unwrap()).unwrap();
+    let doc = pdfium::get().unwrap().load_pdf_from_file(&a, None).unwrap();
+    let widths: Vec<_> = doc.pages().iter().map(|p| p.width().value).collect();
+    assert_eq!(widths, [300.0, 200.0, 200.0]);
+}
+
+#[test]
+fn properties_keep_accents() {
+    let (_dir, a, _) = setup();
+    let info = Info { title: "Été".into(), author: "Zoé 漢".into(), ..Default::default() };
+    let bytes = pages::set_info(&a, &info).unwrap();
+    let doc = pdfium::get().unwrap().load_pdf_from_byte_slice(&bytes, None).unwrap();
+    use pdfium_render::prelude::PdfDocumentMetadataTagType as Tag;
+    assert_eq!(doc.metadata().get(Tag::Title).unwrap().value(), "Été");
+    assert_eq!(doc.metadata().get(Tag::Author).unwrap().value(), "Zoé 漢");
+}
+
+#[test]
+fn a_jpeg_goes_into_the_pdf_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.jpg");
+    image::RgbImage::from_pixel(40, 20, image::Rgb([200, 30, 30])).save(&path).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let bytes = pages::image_to_pdf(&path).unwrap();
+    assert!(bytes.windows(original.len()).any(|w| w == original));
+    let doc = pdfium::get().unwrap().load_pdf_from_byte_slice(&bytes, None).unwrap();
+    let page = doc.pages().get(0).unwrap();
+    assert!((page.width().value / page.height().value - 2.0).abs() < 0.01);
+}
+
+#[test]
+fn black_and_white_images_keep_their_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fax.png");
+    let image = image::GrayImage::from_fn(21, 9, |x, _| image::Luma([if x < 10 { 0 } else { 255 }]));
+    image.save(&path).unwrap();
+    std::fs::write(dir.path().join("fax.pdf"), pages::image_to_pdf(&path).unwrap()).unwrap();
+    let (page, _) = render(&dir.path().join("fax.pdf"), 0, 210);
+    assert!(page.get_pixel(50, 45)[0] < 10 && page.get_pixel(160, 45)[0] > 245);
+}
+
+fn engine() -> (tempfile::TempDir, Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::start(dir.path(), || {}).unwrap();
+    (dir, engine)
+}
+
+fn wait<T>(engine: &Engine, mut pick: impl FnMut(Event) -> Option<T>) -> T {
+    loop {
+        let event = engine.wait(Duration::from_secs(20)).expect("aucun résultat");
+        if let Some(found) = pick(event) {
+            return found;
+        }
+    }
+}
+
+fn render(path: &Path, page: usize, width: u32) -> (image::RgbaImage, liasse_core::engine::PageData) {
+    let (_dir, engine) = engine();
+    let key = PageKey { path: path.into(), stamp: Stamp::of(path).unwrap(), page, width };
+    engine.want(vec![], vec![key]);
+    wait(&engine, |e| match e {
+        Event::Page { image, data, .. } => Some((image.unwrap(), data.unwrap())),
+        _ => None,
+    })
+}
+
+#[test]
+fn annotations_show_where_they_were_drawn_on_rotated_pages() {
+    for turn in [0, 90, 180, 270] {
+        let (_dir, a, _) = setup();
+        std::fs::write(&a, pages::rotate(&a, &[0], turn).unwrap()).unwrap();
+        let (_, data) = render(&a, 0, 100);
+        let area = Rect { x0: 0.5, y0: 0.6, x1: 0.8, y1: 0.8 };
+        let edit = Edit::Add(Annotation {
+            shape: Shape::Highlight(data.geom.rect_to_pdf(area)),
+            color: [1.0, 1.0, 0.0],
+        });
+        std::fs::write(&a, annot::apply(&a, 0, &edit).unwrap()).unwrap();
+        let (image, data) = render(&a, 0, 400);
+        let at = |x: f32, y: f32| {
+            image.get_pixel((x * image.width() as f32) as u32, (y * image.height() as f32) as u32).0
+        };
+        assert_eq!(at(0.65, 0.7), [255, 255, 0, 255], "rotation {turn}");
+        assert_eq!(at(0.45, 0.7), [255, 255, 255, 255], "rotation {turn}");
+        assert_eq!(data.annotations.len(), 1);
+        let seen = data.geom.rect_to_view(data.annotations[0].rect);
+        assert!((seen.x0 - area.x0).abs() < 0.01 && (seen.y1 - area.y1).abs() < 0.01);
+    }
+}
+
+#[test]
+fn every_annotation_can_be_added_moved_and_deleted() {
+    let (_dir, a, _) = setup();
+    let rect = Rect { x0: 30.0, y0: 100.0, x1: 130.0, y1: 150.0 };
+    let shapes = [
+        Shape::Highlight(rect),
+        Shape::Rectangle { rect, width: 2.0 },
+        Shape::Ink { strokes: vec![vec![[30.0, 100.0], [60.0, 140.0], [90.0, 100.0]]], width: 2.0 },
+        Shape::Line { from: [30.0, 100.0], to: [130.0, 150.0], width: 2.0, arrow: true },
+        Shape::TextBox { rect, text: "Payé (été) \\ 20 €".into(), size: 11.0 },
+        Shape::Note { at: [100.0, 200.0], text: "à vérifier".into() },
+        Shape::Stamp { rect, text: "APPROUVÉ".into() },
+    ];
+    let count = shapes.len();
+    let (blank, _) = render(&a, 1, 400);
+    for shape in shapes {
+        let edit = Edit::Add(Annotation { shape, color: [0.8, 0.1, 0.1] });
+        std::fs::write(&a, annot::apply(&a, 1, &edit).unwrap()).unwrap();
+        let (now, _) = render(&a, 1, 400);
+        assert_ne!(now, blank, "{edit:?} ne se voit pas");
+    }
+    let (_, before) = render(&a, 1, 100);
+    assert_eq!(before.annotations.len(), count);
+    assert_eq!(before.annotations[4].contents, "Payé (été) \\ 20 €");
+    for index in 0..count {
+        let edit = Edit::Move { index, by: [10.0, -5.0] };
+        std::fs::write(&a, annot::apply(&a, 1, &edit).unwrap()).unwrap();
+    }
+    let (_, after) = render(&a, 1, 100);
+    for (b, a) in before.annotations.iter().zip(&after.annotations) {
+        assert!((a.rect.x0 - b.rect.x0 - 10.0).abs() < 0.01 && (a.rect.y0 - b.rect.y0 + 5.0).abs() < 0.01);
+    }
+    for _ in 0..count {
+        std::fs::write(&a, annot::apply(&a, 1, &Edit::Delete(0)).unwrap()).unwrap();
+    }
+    assert_eq!(render(&a, 1, 400).0, blank);
+}
+
+#[test]
+fn protected_documents_open_with_their_password_and_refuse_edits() {
+    let (_dir, a, _) = setup();
+    let mut doc = Document::load(&a).unwrap();
+    let id = Object::string_literal("0123456789abcdef");
+    doc.trailer.set("ID", vec![id.clone(), id]);
+    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
+        document: &doc,
+        owner_password: "maître",
+        user_password: "secret",
+        key_length: 128,
+        permissions: lopdf::Permissions::all(),
+    })
+    .unwrap();
+    doc.encrypt(&state).unwrap();
+    doc.save(&a).unwrap();
+
+    let (_dir2, engine) = engine();
+    let stamp = Stamp::of(&a).unwrap();
+    let opened = |password: Option<&str>| {
+        engine.open(a.clone(), stamp, password.map(str::to_owned));
+        wait(&engine, |e| match e {
+            Event::Opened { result, .. } => Some(result),
+            _ => None,
+        })
+    };
+    assert!(matches!(opened(None), Err(OpenError::Password)));
+    assert!(matches!(opened(Some("faux")), Err(OpenError::Password)));
+    assert_eq!(opened(Some("secret")).unwrap().sizes.len(), 3);
+    assert!(pages::rotate(&a, &[0], 90).is_err());
+}
+
+#[test]
+fn library_is_indexed_searched_and_kept_up_to_date() {
+    let (_data, engine) = engine();
+    let docs = tempfile::tempdir().unwrap();
+    let path = docs.path().join("facture.pdf");
+    sample(&path, &["Electricite de mars", "Total"]);
+    std::fs::write(docs.path().join("abime.pdf"), b"%PDF-1.4 rien").unwrap();
+    let root = docs.path().to_path_buf();
+    let search = |text: &str| {
+        engine.search(SearchQuery { text: text.into(), scope: vec![root.clone()], matching: Matching::Words });
+        wait(&engine, |e| match e {
+            Event::Search { hits, .. } => Some(hits.unwrap()),
+            _ => None,
+        })
+    };
+    let settle = || {
+        engine.sync(vec![root.clone()]);
+        wait(&engine, |e| matches!(e, Event::Indexing { left: 0 }).then_some(()));
+    };
+    settle();
+    std::thread::sleep(Duration::from_millis(300));
+    let hits = search("électricité total");
+    assert_eq!((hits.len(), hits[0].pages), (1, 2));
+    assert!(hits[0].snippet.contains('\u{1}'));
+    assert_eq!(search("abime").len(), 1);
+    std::fs::remove_file(&path).unwrap();
+    settle();
+    assert!(search("electricite").is_empty());
+}
+
+#[test]
+fn an_open_document_can_be_replaced_and_deleted() {
+    let (dir, a, _) = setup();
+    let (_data, engine) = engine();
+    let mut history = History::new(dir.path().join("undo")).unwrap().without_trash();
+    engine.open(a.clone(), Stamp::of(&a).unwrap(), None);
+    wait(&engine, |e| matches!(e, Event::Opened { result: Ok(_), .. }).then_some(()));
+    let bytes = pages::delete(&a, &[0]).unwrap();
+    engine.release(&a);
+    history.replace("Supprimer", &a, &bytes).unwrap();
+    assert_eq!(texts(&std::fs::read(&a).unwrap()), ["deux", "trois"]);
+    history.undo().unwrap();
+    assert_eq!(texts(&std::fs::read(&a).unwrap()), ["un", "deux", "trois"]);
+    engine.open(a.clone(), Stamp::of(&a).unwrap(), None);
+    wait(&engine, |e| matches!(e, Event::Opened { result: Ok(_), .. }).then_some(()));
+    engine.release(&a);
+    history.delete(std::slice::from_ref(&a)).unwrap();
+    assert!(!a.exists());
+}
+
+#[test]
+fn thumbnails_come_back_from_the_cache() {
+    let (_dir, a, _) = setup();
+    let data = tempfile::tempdir().unwrap();
+    let stamp = Stamp::of(&a).unwrap();
+    let key = ThumbKey { path: a.clone(), page: 0, stamp };
+    let fetch = || {
+        let engine = Engine::start(data.path(), || {}).unwrap();
+        engine.want(vec![key.clone()], vec![]);
+        wait(&engine, |e| match e {
+            Event::Thumb { image, pages, .. } => Some((image.unwrap(), pages)),
+            _ => None,
+        })
+    };
+    let (first, pages) = fetch();
+    assert_eq!((first.height(), pages), (384, 3));
+    // Le fichier n'est plus lisible : seule la version en cache peut répondre.
+    std::fs::write(&a, b"").unwrap();
+    assert_eq!(fetch().1, 3);
+}
+
+#[test]
+fn find_reports_positions_on_the_right_page() {
+    let (_dir, a, _) = setup();
+    let (_data, engine) = engine();
+    let stamp = Stamp::of(&a).unwrap();
+    engine.find(a.clone(), stamp, "TROIS".into(), 0, 3);
+    let (page, rects) = wait(&engine, |e| match e {
+        Event::Found { page, rects, .. } => Some((page, rects)),
+        _ => None,
+    });
+    assert_eq!((page, rects.len()), (2, 1));
+    // Le texte est à 20 points du bord gauche et 250 du bas, sur 200 × 300.
+    assert!((rects[0].x0 - 0.1).abs() < 0.02 && rects[0].y1 > 0.12 && rects[0].y1 < 0.2);
+}

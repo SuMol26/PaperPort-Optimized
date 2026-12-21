@@ -1,0 +1,17 @@
+//! Noyau de Liasse : tout ce qui touche aux documents, sans interface.
+//!
+//! - [`library`] : dossiers et fichiers, avec annulation des opérations ;
+//! - [`pages`] : empiler, séparer, tourner, déplacer des pages PDF ;
+//! - [`annot`] : annotations PDF standard ;
+//! - [`engine`] : rendu en arrière-plan, vignettes et indexation ;
+//! - [`index`] : recherche plein texte.
+
+pub mod annot;
+pub mod engine;
+pub mod geom;
+pub mod images;
+pub mod index;
+pub mod library;
+pub mod pages;
+pub mod pdfium;
+pub mod thumbs;

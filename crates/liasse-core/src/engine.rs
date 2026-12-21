@@ -1,0 +1,771 @@
+//! Travail en arrière-plan : l'interface n'attend jamais un disque ni un rendu.
+//!
+//! L'interface déclare à chaque image ce qui est *visible* ([`Engine::want`]). Ce qui
+//! ne l'est plus est abandonné : faire défiler vite ne crée pas de file d'attente.
+//!
+//! PDFium n'accepte qu'un fil à la fois ; un fil dédié lui est réservé, avec cet ordre
+//! de priorité : ouverture, pages visibles, recherche dans la page, vignettes, index.
+//! Les images et les vignettes déjà en cache passent par un groupe de fils à part.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+
+use anyhow::{Context, Result, anyhow};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use image::{DynamicImage, RgbImage, RgbaImage};
+use pdfium_render::prelude::*;
+
+use crate::annot::Existing;
+use crate::geom::{PageGeom, Rect};
+use crate::index::{Hit, Index, Matching, Record};
+use crate::library::{Kind, Stamp, walk};
+use crate::pages::Info;
+use crate::thumbs::{self, ThumbCache};
+use crate::{images, pdfium};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ThumbKey {
+    pub path: PathBuf,
+    pub page: u32,
+    pub stamp: Stamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PageKey {
+    pub path: PathBuf,
+    pub stamp: Stamp,
+    pub page: usize,
+    /// Largeur de rendu, en pixels.
+    pub width: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct DocInfo {
+    /// Taille affichée de chaque page. En points pour un PDF, en pixels pour une image.
+    pub sizes: Vec<[f32; 2]>,
+    pub info: Info,
+}
+
+#[derive(Clone, Debug)]
+pub enum OpenError {
+    /// Mot de passe absent ou faux.
+    Password,
+    Other(String),
+}
+
+/// Ce qu'il faut pour annoter une page. Absent pour une image.
+#[derive(Clone, Debug)]
+pub struct PageData {
+    pub geom: PageGeom,
+    pub annotations: Vec<Existing>,
+}
+
+pub enum Event {
+    Thumb { key: ThumbKey, image: Result<RgbImage, String>, pages: u32 },
+    Opened { path: PathBuf, stamp: Stamp, result: Result<DocInfo, OpenError> },
+    Page { key: PageKey, image: Result<RgbaImage, String>, data: Option<PageData> },
+    /// Passages trouvés dans une page, en coordonnées affichées (0 à 1).
+    Found { path: PathBuf, query: String, page: usize, rects: Vec<Rect> },
+    FindDone { path: PathBuf, query: String },
+    Text { text: String },
+    Search { query: String, hits: Result<Vec<Hit>, String> },
+    /// Documents restant à indexer.
+    Indexing { left: usize },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchQuery {
+    pub text: String,
+    pub scope: Vec<PathBuf>,
+    pub matching: Matching,
+}
+
+enum Job {
+    Open { path: PathBuf, stamp: Stamp, password: Option<String> },
+    Text { path: PathBuf, stamp: Stamp, page: usize, area: Option<Rect> },
+    Release { path: PathBuf, done: Sender<()> },
+}
+
+struct Find {
+    path: PathBuf,
+    stamp: Stamp,
+    query: String,
+    order: VecDeque<usize>,
+}
+
+#[derive(Default)]
+struct Queue {
+    thumbs: Vec<ThumbKey>,
+    pages: Vec<PageKey>,
+    /// Vignettes de PDF absentes du cache, à calculer.
+    pdf_thumbs: Vec<ThumbKey>,
+    busy_thumbs: HashSet<ThumbKey>,
+    busy_pages: HashSet<PageKey>,
+    jobs: VecDeque<Job>,
+    find: Option<Find>,
+    index: VecDeque<(PathBuf, Stamp)>,
+    stop: bool,
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+    events: Sender<Event>,
+    notify: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        // Un fil mort ne laisse la file dans aucun état intermédiaire.
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn send(&self, event: Event) {
+        let _ = self.events.send(event);
+        (self.notify)();
+    }
+
+    fn next<T>(&self, mut pick: impl FnMut(&mut Queue) -> Option<T>) -> Option<T> {
+        let mut queue = self.lock();
+        loop {
+            if queue.stop {
+                return None;
+            }
+            if let Some(work) = pick(&mut queue) {
+                return Some(work);
+            }
+            queue = self.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+pub struct Engine {
+    shared: Arc<Shared>,
+    events: Receiver<Event>,
+    search: Sender<SearchQuery>,
+    sync: Sender<Vec<PathBuf>>,
+    threads: Vec<thread::JoinHandle<()>>,
+}
+
+impl Engine {
+    /// `data` reçoit le cache des vignettes et l'index. `notify` est appelé à chaque événement.
+    pub fn start(data: &Path, notify: impl Fn() + Send + Sync + 'static) -> Result<Self> {
+        std::fs::create_dir_all(data)?;
+        let (thumbs_db, index_db) = (data.join("vignettes.db"), data.join("index.db"));
+        // Première ouverture ici : les fils trouvent ensuite les tables en place.
+        ThumbCache::open(&thumbs_db)?;
+        Index::open(&index_db)?;
+
+        let (events_tx, events) = unbounded();
+        let shared = Arc::new(Shared {
+            queue: Mutex::default(),
+            wake: Condvar::new(),
+            events: events_tx,
+            notify: Box::new(notify),
+        });
+        let mut threads = Vec::new();
+        let mut spawn = |name: &str, body: Box<dyn FnOnce() + Send>| -> Result<()> {
+            threads.push(thread::Builder::new().name(name.into()).spawn(body)?);
+            Ok(())
+        };
+
+        let cores = thread::available_parallelism().map_or(2, |n| n.get());
+        for _ in 0..cores.saturating_sub(1).clamp(1, 6) {
+            let (shared, cache) = (shared.clone(), ThumbCache::open(&thumbs_db)?);
+            spawn("images", Box::new(move || image_worker(&shared, &cache)))?;
+        }
+        let (s, cache, index) = (shared.clone(), ThumbCache::open(&thumbs_db)?, Index::open(&index_db)?);
+        spawn("pdf", Box::new(move || PdfWorker::new(s, cache, index).run()))?;
+
+        let (search, queries) = unbounded::<SearchQuery>();
+        let (s, index) = (shared.clone(), Index::open(&index_db)?);
+        spawn("recherche", Box::new(move || {
+            while let Ok(mut query) = queries.recv() {
+                // Seule la dernière saisie compte.
+                while let Ok(newer) = queries.try_recv() {
+                    query = newer;
+                }
+                let hits = index
+                    .search(&query.text, &query.scope, query.matching, 500)
+                    .map_err(|e| e.to_string());
+                s.send(Event::Search { query: query.text, hits });
+            }
+        }))?;
+
+        let (sync, roots) = unbounded::<Vec<PathBuf>>();
+        let (s, mut index) = (shared.clone(), Index::open(&index_db)?);
+        spawn("parcours", Box::new(move || {
+            while let Ok(mut folders) = roots.recv() {
+                while let Ok(newer) = roots.try_recv() {
+                    folders = newer;
+                }
+                let mut stale = Vec::new();
+                for root in &folders {
+                    let (items, complete) = walk(root);
+                    if let Ok(found) = index.sync(root, &items, complete) {
+                        stale.extend(found);
+                    }
+                }
+                let left = stale.len();
+                s.lock().index = stale.into();
+                s.wake.notify_all();
+                s.send(Event::Indexing { left });
+            }
+        }))?;
+
+        Ok(Self { shared, events, search, sync, threads })
+    }
+
+    /// Remplace la liste de ce qui est visible, le plus urgent d'abord.
+    pub fn want(&self, thumbs: Vec<ThumbKey>, pages: Vec<PageKey>) {
+        let mut queue = self.shared.lock();
+        let queue = &mut *queue;
+        let wanted: HashSet<_> = thumbs.iter().collect();
+        let busy = &mut queue.busy_thumbs;
+        queue.pdf_thumbs.retain(|key| {
+            let keep = wanted.contains(key);
+            if !keep {
+                busy.remove(key);
+            }
+            keep
+        });
+        let news = thumbs.iter().any(|k| !busy.contains(k))
+            || pages.iter().any(|k| !queue.busy_pages.contains(k));
+        queue.thumbs = thumbs;
+        queue.pages = pages;
+        if news {
+            self.shared.wake.notify_all();
+        }
+    }
+
+    /// Prochain résultat prêt, sans attendre.
+    pub fn poll(&self) -> Option<Event> {
+        self.events.try_recv().ok().inspect(|e| self.settle(e))
+    }
+
+    /// Attend le prochain résultat. Pour les tests et les mesures.
+    pub fn wait(&self, timeout: std::time::Duration) -> Option<Event> {
+        self.events.recv_timeout(timeout).ok().inspect(|e| self.settle(e))
+    }
+
+    fn settle(&self, event: &Event) {
+        // Un résultat reste « en cours » jusqu'à sa remise : il n'est jamais calculé deux fois.
+        match event {
+            Event::Thumb { key, .. } => {
+                let mut queue = self.shared.lock();
+                queue.busy_thumbs.remove(key);
+                queue.thumbs.retain(|k| k != key);
+            }
+            Event::Page { key, .. } => {
+                let mut queue = self.shared.lock();
+                queue.busy_pages.remove(key);
+                queue.pages.retain(|k| k != key);
+            }
+            _ => {}
+        }
+    }
+
+    fn job(&self, job: Job) {
+        self.shared.lock().jobs.push_back(job);
+        self.shared.wake.notify_all();
+    }
+
+    pub fn open(&self, path: PathBuf, stamp: Stamp, password: Option<String>) {
+        self.job(Job::Open { path, stamp, password });
+    }
+
+    /// Texte d'une page, ou d'une zone donnée en points PDF.
+    pub fn text(&self, path: PathBuf, stamp: Stamp, page: usize, area: Option<Rect>) {
+        self.job(Job::Text { path, stamp, page, area });
+    }
+
+    /// Cherche dans un document, en commençant par la page `from`. Remplace la recherche en cours.
+    pub fn find(&self, path: PathBuf, stamp: Stamp, query: String, from: usize, count: usize) {
+        self.shared.lock().find = (!query.trim().is_empty()).then(|| Find {
+            path,
+            stamp,
+            query,
+            order: (from..count).chain(0..from.min(count)).collect(),
+        });
+        self.shared.wake.notify_all();
+    }
+
+    pub fn search(&self, query: SearchQuery) {
+        let _ = self.search.send(query);
+    }
+
+    /// Met l'index à jour avec le contenu de ces dossiers.
+    pub fn sync(&self, roots: Vec<PathBuf>) {
+        let _ = self.sync.send(roots);
+    }
+
+    /// Ferme un document avant de le modifier ou de le déplacer.
+    pub fn release(&self, path: &Path) {
+        let (done, ack) = crossbeam_channel::bounded(1);
+        {
+            let mut queue = self.shared.lock();
+            if queue.find.as_ref().is_some_and(|f| f.path == path) {
+                queue.find = None;
+            }
+            queue.jobs.push_front(Job::Release { path: path.to_path_buf(), done });
+        }
+        self.shared.wake.notify_all();
+        let _ = ack.recv_timeout(std::time::Duration::from_secs(5));
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.shared.lock().stop = true;
+        self.shared.wake.notify_all();
+        // Les canaux « recherche » et « parcours » se ferment avec leurs émetteurs.
+        self.search = unbounded().0;
+        self.sync = unbounded().0;
+        for thread in self.threads.drain(..) {
+            // Un parcours de disque réseau peut durer : il ne retient pas la fermeture.
+            if thread.thread().name() != Some("parcours") {
+                let _ = thread.join();
+            }
+        }
+    }
+}
+
+enum ImageWork {
+    Thumb(ThumbKey),
+    Page(PageKey),
+}
+
+fn image_worker(shared: &Shared, cache: &ThumbCache) {
+    let mut last: Option<(PathBuf, Stamp, usize, DynamicImage)> = None;
+    while let Some(work) = shared.next(|q| {
+        let page = q
+            .pages
+            .iter()
+            .find(|k| Kind::of(&k.path) == Kind::Image && !q.busy_pages.contains(*k))
+            .cloned();
+        if let Some(key) = page {
+            q.busy_pages.insert(key.clone());
+            return Some(ImageWork::Page(key));
+        }
+        let key = q.thumbs.iter().find(|k| !q.busy_thumbs.contains(*k)).cloned()?;
+        q.busy_thumbs.insert(key.clone());
+        Some(ImageWork::Thumb(key))
+    }) {
+        match work {
+            ImageWork::Thumb(key) => {
+                if let Ok(Some((image, pages))) = cache.get(&key.path, key.page, key.stamp) {
+                    shared.send(Event::Thumb { key, image: Ok(image), pages });
+                } else if Kind::of(&key.path) == Kind::Pdf {
+                    shared.lock().pdf_thumbs.push(key);
+                    shared.wake.notify_all();
+                } else {
+                    let made = guard(|| {
+                        let image = images::load(&key.path, key.page as usize)?;
+                        let image = images::shrink(image, thumbs::SIZE);
+                        Ok((flatten_alpha(image), images::page_count(&key.path)? as u32))
+                    });
+                    finish_thumb(shared, cache, key, made);
+                }
+            }
+            ImageWork::Page(key) => {
+                let image = guard(|| {
+                    let known = last
+                        .as_ref()
+                        .is_some_and(|(p, s, n, _)| *p == key.path && *s == key.stamp && *n == key.page);
+                    if !known {
+                        last = None;
+                        let image = images::load(&key.path, key.page)?;
+                        last = Some((key.path.clone(), key.stamp, key.page, image));
+                    }
+                    let (.., image) = last.as_ref().context("image absente")?;
+                    Ok(if image.width() > key.width {
+                        let height = (image.height() as u64 * key.width as u64 / image.width() as u64).max(1);
+                        image.thumbnail_exact(key.width, height as u32).into_rgba8()
+                    } else {
+                        image.to_rgba8()
+                    })
+                });
+                shared.send(Event::Page { key, image: image.map_err(|e| e.to_string()), data: None });
+            }
+        }
+    }
+}
+
+fn finish_thumb(shared: &Shared, cache: &ThumbCache, key: ThumbKey, made: Result<(RgbImage, u32)>) {
+    let (image, pages) = match made {
+        Ok((image, pages)) => {
+            let _ = cache.put(&key.path, key.page, key.stamp, &image, pages);
+            (Ok(image), pages)
+        }
+        Err(e) => (Err(e.to_string()), 0),
+    };
+    shared.send(Event::Thumb { key, image, pages });
+}
+
+/// Un fichier abîmé peut faire paniquer un décodeur : l'erreur reste limitée à ce fichier.
+fn guard<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(anyhow!("fichier illisible")))
+}
+
+fn flatten_alpha(image: DynamicImage) -> RgbImage {
+    if !image.color().has_alpha() {
+        return image.into_rgb8();
+    }
+    let image = image.into_rgba8();
+    RgbImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b, a] = image.get_pixel(x, y).0;
+        let over = |c: u8| ((c as u32 * a as u32 + 255 * (255 - a as u32)) / 255) as u8;
+        image::Rgb([over(r), over(g), over(b)])
+    })
+}
+
+enum PdfWork {
+    Job(Job),
+    Page(PageKey),
+    Thumb(ThumbKey),
+    /// Page suivante de la recherche en cours.
+    Find(PathBuf, Stamp, String, usize, bool),
+    Index(PathBuf, Stamp, usize),
+    IndexPage,
+}
+
+struct Indexing {
+    path: PathBuf,
+    stamp: Stamp,
+    doc: PdfDocument<'static>,
+    record: Record,
+    next: usize,
+    left: usize,
+}
+
+/// Au-delà, le texte d'un document n'est plus ajouté à l'index.
+const MAX_TEXT: usize = 16 << 20;
+const OPEN_DOCUMENTS: usize = 3;
+
+struct PdfWorker {
+    shared: Arc<Shared>,
+    cache: ThumbCache,
+    index: Index,
+    docs: VecDeque<(PathBuf, Stamp, PdfDocument<'static>)>,
+    passwords: HashMap<PathBuf, String>,
+    indexing: Option<Indexing>,
+}
+
+impl PdfWorker {
+    fn new(shared: Arc<Shared>, cache: ThumbCache, index: Index) -> Self {
+        Self {
+            shared,
+            cache,
+            index,
+            docs: VecDeque::new(),
+            passwords: HashMap::new(),
+            indexing: None,
+        }
+    }
+
+    fn run(mut self) {
+        let shared = self.shared.clone();
+        loop {
+            let resume = self.indexing.is_some();
+            let Some(work) = shared.next(|q| pick_pdf(q, resume)) else { return };
+            match work {
+                PdfWork::Job(job) => self.job(job),
+                PdfWork::Page(key) => {
+                    let (image, data) = match guard(|| self.page(&key)) {
+                        Ok((image, data)) => (Ok(image), Some(data)),
+                        Err(e) => (Err(e.to_string()), None),
+                    };
+                    shared.send(Event::Page { key, image, data });
+                }
+                PdfWork::Thumb(key) => {
+                    let made = guard(|| self.thumb(&key));
+                    finish_thumb(&shared, &self.cache, key, made);
+                }
+                PdfWork::Find(path, stamp, query, page, last) => {
+                    if let Ok(rects) = guard(|| self.find(&path, stamp, &query, page))
+                        && !rects.is_empty()
+                    {
+                        shared.send(Event::Found { path: path.clone(), query: query.clone(), page, rects });
+                    }
+                    if last {
+                        shared.send(Event::FindDone { path, query });
+                    }
+                }
+                PdfWork::Index(path, stamp, left) => self.start_index(path, stamp, left),
+                PdfWork::IndexPage => self.index_page(),
+            }
+        }
+    }
+
+    fn job(&mut self, job: Job) {
+        match job {
+            Job::Open { path, stamp, password } => {
+                if let Some(password) = password {
+                    self.passwords.insert(path.clone(), password);
+                }
+                let result = if Kind::of(&path) == Kind::Image {
+                    guard(|| images::page_sizes(&path))
+                        .map(|sizes| DocInfo { sizes, info: Info::default() })
+                        .map_err(|e| OpenError::Other(e.to_string()))
+                } else {
+                    self.open_document(&path, stamp)
+                };
+                self.shared.send(Event::Opened { path, stamp, result });
+            }
+            Job::Text { path, stamp, page, area } => {
+                let text = guard(|| {
+                    let page = self.document(&path, stamp)?.pages().get(page as PdfPageIndex)?;
+                    let text = page.text()?;
+                    Ok(match area {
+                        Some(area) => text.inside_rect(PdfRect::new_from_values(area.y0, area.x0, area.y1, area.x1)),
+                        None => text.all(),
+                    })
+                });
+                self.shared.send(Event::Text { text: text.unwrap_or_default() });
+            }
+            Job::Release { path, done } => {
+                self.docs.retain(|(p, ..)| *p != path);
+                if let Some(current) = self.indexing.take_if(|i| i.path == path) {
+                    // Le parcours suivant le retrouvera, avec son nouveau contenu.
+                    drop(current);
+                }
+                let _ = done.send(());
+            }
+        }
+    }
+
+    fn load(&self, path: &Path) -> Result<PdfDocument<'static>, OpenError> {
+        let pdfium = pdfium::get().map_err(|e| OpenError::Other(e.to_string()))?;
+        pdfium
+            .load_pdf_from_file(path, self.passwords.get(path).map(String::as_str))
+            .map_err(|e| match e {
+                PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => OpenError::Password,
+                PdfiumError::IoError(e) => OpenError::Other(e.to_string()),
+                _ => OpenError::Other("Ce PDF est abîmé ou illisible.".into()),
+            })
+    }
+
+    fn document(&mut self, path: &Path, stamp: Stamp) -> Result<&PdfDocument<'static>> {
+        match self.docs.iter().position(|(p, s, _)| p == path && *s == stamp) {
+            Some(0) => {}
+            Some(i) => {
+                let entry = self.docs.remove(i).context("document absent")?;
+                self.docs.push_front(entry);
+            }
+            None => {
+                let doc = self.load(path).map_err(|e| match e {
+                    OpenError::Password => anyhow!("Ce document est protégé par un mot de passe."),
+                    OpenError::Other(e) => anyhow!(e),
+                })?;
+                self.docs.retain(|(p, ..)| p != path);
+                self.docs.push_front((path.to_path_buf(), stamp, doc));
+                self.docs.truncate(OPEN_DOCUMENTS);
+            }
+        }
+        Ok(&self.docs[0].2)
+    }
+
+    fn open_document(&mut self, path: &Path, stamp: Stamp) -> Result<DocInfo, OpenError> {
+        // Distingue un mot de passe manquant d'un fichier illisible.
+        if !self.docs.iter().any(|(p, s, _)| p == path && *s == stamp) {
+            let doc = self.load(path)?;
+            self.docs.retain(|(p, ..)| p != path);
+            self.docs.push_front((path.to_path_buf(), stamp, doc));
+            self.docs.truncate(OPEN_DOCUMENTS);
+        }
+        guard(|| {
+            let doc = self.document(path, stamp)?;
+            let sizes = doc
+                .pages()
+                .page_sizes()?
+                .iter()
+                .map(|r| [r.width().value.max(1.0), r.height().value.max(1.0)])
+                .collect();
+            Ok(DocInfo { sizes, info: info(doc) })
+        })
+        .map_err(|e| OpenError::Other(e.to_string()))
+    }
+
+    fn page(&mut self, key: &PageKey) -> Result<(RgbaImage, PageData)> {
+        let page = self.document(&key.path, key.stamp)?.pages().get(key.page as PdfPageIndex)?;
+        let image = render(&page, PdfRenderConfig::new().set_target_width(key.width as Pixels))?;
+        let annotations = page
+            .annotations()
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| {
+                !matches!(
+                    a.annotation_type(),
+                    PdfPageAnnotationType::Link
+                        | PdfPageAnnotationType::Widget
+                        | PdfPageAnnotationType::XfaWidget
+                        | PdfPageAnnotationType::Popup
+                )
+            })
+            .filter_map(|(index, a)| {
+                Some(Existing {
+                    index,
+                    rect: rect(&a.bounds().ok()?),
+                    contents: a.contents().unwrap_or_default(),
+                })
+            })
+            .collect();
+        Ok((image, PageData { geom: geometry(&page)?, annotations }))
+    }
+
+    fn thumb(&mut self, key: &ThumbKey) -> Result<(RgbImage, u32)> {
+        let cached = self.docs.iter().any(|(p, s, _)| *p == key.path && *s == key.stamp);
+        let transient;
+        let doc = if cached {
+            self.document(&key.path, key.stamp)?
+        } else {
+            transient = self.load(&key.path).map_err(|e| match e {
+                OpenError::Password => anyhow!("protégé"),
+                OpenError::Other(e) => anyhow!(e),
+            })?;
+            &transient
+        };
+        let page = doc.pages().get(key.page as PdfPageIndex)?;
+        let config = PdfRenderConfig::new().thumbnail(thumbs::SIZE as Pixels);
+        let image = render(&page, config)?;
+        Ok((DynamicImage::ImageRgba8(image).into_rgb8(), doc.pages().len() as u32))
+    }
+
+    fn find(&mut self, path: &Path, stamp: Stamp, query: &str, page: usize) -> Result<Vec<Rect>> {
+        let page = self.document(path, stamp)?.pages().get(page as PdfPageIndex)?;
+        let geom = geometry(&page)?;
+        let text = page.text()?;
+        let search = text.search(query, &PdfSearchOptions::new())?;
+        Ok(search
+            .iter(PdfSearchDirection::SearchForward)
+            .flat_map(|segments| {
+                segments.iter().map(|s| geom.rect_to_view(rect(&s.bounds()))).collect::<Vec<_>>()
+            })
+            .collect())
+    }
+
+    fn start_index(&mut self, path: PathBuf, stamp: Stamp, left: usize) {
+        if left.is_multiple_of(10) {
+            self.shared.send(Event::Indexing { left });
+        }
+        let mut record = Record { pages: 1, ..Default::default() };
+        if Kind::of(&path) == Kind::Pdf
+            && let Ok(doc) = self.load(&path)
+        {
+            let info = info(&doc);
+            record.title = info.title;
+            record.author = info.author;
+            record.subject = info.subject;
+            record.keywords = info.keywords;
+            record.pages = doc.pages().len() as u32;
+            self.indexing = Some(Indexing { path, stamp, doc, record, next: 0, left });
+            return;
+        }
+        // Protégé, illisible ou sans texte : au moins trouvable par son nom.
+        let _ = self.index.put(&path, stamp, &record);
+        self.indexed(left);
+    }
+
+    fn index_page(&mut self) {
+        let Some(mut current) = self.indexing.take() else { return };
+        if current.next < current.record.pages as usize && current.record.body.len() < MAX_TEXT {
+            let _ = guard(|| {
+                let page = current.doc.pages().get(current.next as PdfPageIndex)?;
+                current.record.body.push_str(&page.text()?.all());
+                current.record.body.push('\n');
+                for contents in page.annotations().iter().filter_map(|a| a.contents()) {
+                    current.record.notes.push_str(&contents);
+                    current.record.notes.push('\n');
+                }
+                Ok(())
+            });
+            current.next += 1;
+            self.indexing = Some(current);
+            return;
+        }
+        let _ = self.index.put(&current.path, current.stamp, &current.record);
+        self.indexed(current.left);
+    }
+
+    fn indexed(&self, left: usize) {
+        if left == 0 {
+            self.shared.send(Event::Indexing { left: 0 });
+        }
+    }
+}
+
+fn pick_pdf(q: &mut Queue, resume: bool) -> Option<PdfWork> {
+    if let Some(job) = q.jobs.pop_front() {
+        return Some(PdfWork::Job(job));
+    }
+    let page = q
+        .pages
+        .iter()
+        .find(|k| Kind::of(&k.path) == Kind::Pdf && !q.busy_pages.contains(*k))
+        .cloned();
+    if let Some(key) = page {
+        q.busy_pages.insert(key.clone());
+        return Some(PdfWork::Page(key));
+    }
+    if let Some(find) = &mut q.find {
+        let page = find.order.pop_front();
+        let last = find.order.is_empty();
+        let work = page.map(|page| PdfWork::Find(find.path.clone(), find.stamp, find.query.clone(), page, last));
+        if last {
+            q.find = None;
+        }
+        if work.is_some() {
+            return work;
+        }
+    }
+    if !q.pdf_thumbs.is_empty() {
+        return Some(PdfWork::Thumb(q.pdf_thumbs.remove(0)));
+    }
+    if resume {
+        return Some(PdfWork::IndexPage);
+    }
+    let (path, stamp) = q.index.pop_front()?;
+    Some(PdfWork::Index(path, stamp, q.index.len()))
+}
+
+fn render(page: &PdfPage, config: PdfRenderConfig) -> Result<RgbaImage> {
+    let bitmap = page.render_with_config(&config)?;
+    RgbaImage::from_raw(bitmap.width() as u32, bitmap.height() as u32, bitmap.as_rgba_bytes())
+        .context("rendu incomplet")
+}
+
+fn rect(r: &PdfRect) -> Rect {
+    Rect::from_points([r.left().value, r.bottom().value], [r.right().value, r.top().value])
+}
+
+/// Déduit la zone visible de la conversion faite par PDFium lui-même : elle tient
+/// compte des attributs hérités et des boîtes mal formées.
+fn geometry(page: &PdfPage) -> Result<PageGeom> {
+    const SIDE: Pixels = 10_000;
+    let config = PdfRenderConfig::new().set_fixed_size(SIDE, SIDE);
+    let corner = |x, y| -> Result<[f32; 2]> {
+        let (x, y) = page.pixels_to_points(x, y, &config)?;
+        Ok([x.value, y.value])
+    };
+    let bounds = Rect::from_points(corner(0, 0)?, corner(SIDE, SIDE)?);
+    let rotation = match page.rotation()? {
+        PdfPageRenderRotation::None => 0,
+        PdfPageRenderRotation::Degrees90 => 90,
+        PdfPageRenderRotation::Degrees180 => 180,
+        PdfPageRenderRotation::Degrees270 => 270,
+    };
+    Ok(PageGeom { bounds, rotation })
+}
+
+fn info(doc: &PdfDocument) -> Info {
+    let get = |tag| doc.metadata().get(tag).map(|t| t.value().to_owned()).unwrap_or_default();
+    Info {
+        title: get(PdfDocumentMetadataTagType::Title),
+        author: get(PdfDocumentMetadataTagType::Author),
+        subject: get(PdfDocumentMetadataTagType::Subject),
+        keywords: get(PdfDocumentMetadataTagType::Keywords),
+    }
+}
