@@ -106,9 +106,7 @@ $env:LIASSE_DATA_DIR = $data
     Set-Content -Encoding utf8NoBOM "$data/reglages.json"
 # Sans carte graphique, la vitesse dépend du processeur attribué : on ne compare que des
 # mesures d'un même passage, et plusieurs tours.
-foreach ($tour in 1..6) {
-    $env:LIASSE_FONDUS = if ($tour % 2) { '1' } else { $null }
-    $app = $null
+foreach ($tour in 1..3) {
     $app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
     $w = Wait-Window $app
     [Fluidite]::Place($w)
@@ -117,7 +115,6 @@ foreach ($tour in 1..6) {
         "| Retard de la fenêtre déplacée, tour $tour | $([Fluidite]::Deplacement($w)) |")
     $lines | ForEach-Object { Write-Host $_ }
     $lines | Add-Content $env:GITHUB_STEP_SUMMARY
-    Write-Host "CPU tour $tour, fondus '$env:LIASSE_FONDUS' : $([int]$app.TotalProcessorTime.TotalMilliseconds) ms"
     [Fluidite]::Ferme($w)
     if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
 }

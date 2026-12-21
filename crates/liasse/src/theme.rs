@@ -85,9 +85,7 @@ pub fn install(ctx: &Context) {
             style.spacing.button_padding = egui::vec2(10.0, 5.0);
             style.interaction.selectable_labels = false;
             // Un fondu redessine la fenêtre des dizaines de fois à chaque bouton survolé.
-            if std::env::var_os("LIASSE_FONDUS").is_none() {
-                style.animation_time = 0.0;
-            }
+            style.animation_time = 0.0;
         });
     }
     // Ctrl + et Ctrl − servent au zoom des pages, pas à celui de l'interface.
