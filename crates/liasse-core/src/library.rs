@@ -1,0 +1,575 @@
+//! La bibliothèque est faite de vrais dossiers : rien n'est enfermé dans une base.
+//! Chaque opération qui modifie des fichiers passe par [`History`] et peut être annulée.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    Pdf,
+    Image,
+    /// Tout autre document : affiché, et ouvert par son programme.
+    Other,
+}
+
+impl Kind {
+    pub fn of(path: &Path) -> Self {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "pdf" => Self::Pdf,
+            "jpg" | "jpeg" | "jfif" | "png" | "tif" | "tiff" | "bmp" | "gif" | "webp" => Self::Image,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn viewable(self) -> bool {
+        self != Self::Other
+    }
+}
+
+/// Identifie une version d'un fichier : change dès que le contenu change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Stamp {
+    pub mtime: i64,
+    pub size: u64,
+}
+
+impl Stamp {
+    pub fn of(path: &Path) -> std::io::Result<Self> {
+        Ok(Self::from_meta(&fs::metadata(path)?))
+    }
+
+    fn from_meta(meta: &fs::Metadata) -> Self {
+        let mtime = meta
+            .modified()
+            .unwrap_or(UNIX_EPOCH)
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as i64)
+            .unwrap_or(0);
+        Self { mtime, size: meta.len() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub path: PathBuf,
+    /// Nom sans extension.
+    pub name: String,
+    pub kind: Kind,
+    pub stamp: Stamp,
+}
+
+impl Item {
+    fn new(path: PathBuf, meta: &fs::Metadata) -> Self {
+        Self {
+            name: path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            kind: Kind::of(&path),
+            stamp: Stamp::from_meta(meta),
+            path,
+        }
+    }
+}
+
+fn hidden(name: &str) -> bool {
+    name.starts_with('.')
+        || name.starts_with("~$")
+        || name.eq_ignore_ascii_case("desktop.ini")
+        || name.eq_ignore_ascii_case("thumbs.db")
+}
+
+/// Fichiers d'un dossier, sans descendre dans les sous-dossiers.
+pub fn list_items(folder: &Path) -> Result<Vec<Item>> {
+    let mut items = Vec::new();
+    for entry in fs::read_dir(folder).with_context(|| format!("lecture de {}", folder.display()))? {
+        let Ok(entry) = entry else { continue };
+        if hidden(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        // Sous Windows, ces métadonnées viennent de l'énumération : aucun accès disque de plus.
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_file() {
+            items.push(Item::new(entry.path(), &meta));
+        }
+    }
+    Ok(items)
+}
+
+pub fn list_folders(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut folders: Vec<_> = entries
+        .flatten()
+        .filter(|e| !hidden(&e.file_name().to_string_lossy()))
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    folders.sort_by_cached_key(|p| sort_key(&name_of(p)));
+    folders
+}
+
+/// Tous les fichiers d'une arborescence. Les liens ne sont pas suivis.
+/// Renvoie `false` si un dossier n'a pas pu être lu : la liste est alors partielle.
+pub fn walk(root: &Path) -> (Vec<Item>, bool) {
+    let (mut items, mut complete) = (Vec::new(), true);
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(folder) = stack.pop() {
+        match list_items(&folder) {
+            Ok(found) => items.extend(found),
+            Err(_) => complete = false,
+        }
+        stack.extend(list_folders(&folder));
+    }
+    (items, complete)
+}
+
+pub fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Clé de tri naturelle : « page 2 » avant « page 10 », sans tenir compte de la casse.
+pub fn sort_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len() + 8);
+    let mut digits = String::new();
+    let flush = |digits: &mut String, key: &mut String| {
+        if !digits.is_empty() {
+            let trimmed = digits.trim_start_matches('0');
+            key.push_str(&format!("{trimmed:0>12}"));
+            digits.clear();
+        }
+    };
+    for c in name.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else {
+            flush(&mut digits, &mut key);
+            key.push(c);
+        }
+    }
+    flush(&mut digits, &mut key);
+    key
+}
+
+/// Refuse les noms que Windows n'accepte pas, quel que soit le système.
+pub fn check_name(name: &str) -> Result<()> {
+    let base = name.split('.').next().unwrap_or_default().trim();
+    let reserved = ["CON", "PRN", "AUX", "NUL"]
+        .iter()
+        .any(|r| base.eq_ignore_ascii_case(r))
+        || (base.len() == 4
+            && base.is_char_boundary(3)
+            && (base[..3].eq_ignore_ascii_case("COM") || base[..3].eq_ignore_ascii_case("LPT"))
+            && base.ends_with(|c: char| c.is_ascii_digit()));
+    if name.trim().is_empty() {
+        bail!("Le nom est vide.");
+    }
+    if reserved || name.ends_with(['.', ' ']) {
+        bail!("Windows n'accepte pas ce nom.");
+    }
+    if name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*']) || name.contains(char::is_control) {
+        bail!("Un nom ne peut pas contenir < > : \" / \\ | ? *");
+    }
+    Ok(())
+}
+
+/// Premier chemin libre : « nom.pdf », « nom (2).pdf », etc.
+pub fn free_path(folder: &Path, stem: &str, ext: &str) -> PathBuf {
+    let make = |n: usize| {
+        let mut name = if n == 1 { stem.to_owned() } else { format!("{stem} ({n})") };
+        if !ext.is_empty() {
+            name.push('.');
+            name.push_str(ext);
+        }
+        folder.join(name)
+    };
+    (1..).map(make).find(|p| p.symlink_metadata().is_err()).unwrap()
+}
+
+fn free_path_like(folder: &Path, source: &Path) -> PathBuf {
+    let part = |s: Option<&std::ffi::OsStr>| s.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    free_path(folder, &part(source.file_stem()), &part(source.extension()))
+}
+
+/// Écrit à côté puis renomme : une coupure ne laisse jamais un fichier à moitié écrit.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let folder = path.parent().context("chemin sans dossier")?;
+    let temp = folder.join(format!(
+        ".liasse-{}-{:x}.tmp",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    let result = (|| -> Result<()> {
+        let mut file = fs::File::create_new(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.with_context(|| format!("écriture de {}", path.display()))
+}
+
+fn move_file(from: &Path, to: &Path) -> Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    // Autre volume : copier, puis supprimer l'original seulement si la copie est entière.
+    if from.is_dir() {
+        bail!("Impossible de déplacer ce dossier vers un autre disque.");
+    }
+    fs::copy(from, to).with_context(|| format!("copie vers {}", to.display()))?;
+    fs::remove_file(from).with_context(|| format!("suppression de {}", from.display()))
+}
+
+enum Undo {
+    /// Remettre la sauvegarde à cet emplacement.
+    Restore { path: PathBuf, backup: PathBuf },
+    /// Le fichier a été créé par l'opération, avec cette empreinte.
+    Remove { path: PathBuf, stamp: Stamp },
+    RemoveFolder(PathBuf),
+    MoveBack { from: PathBuf, to: PathBuf },
+}
+
+struct Entry {
+    label: String,
+    steps: Vec<Undo>,
+}
+
+/// Opérations sur les fichiers, avec annulation.
+pub struct History {
+    backups: PathBuf,
+    entries: Vec<Entry>,
+    counter: u64,
+    use_trash: bool,
+}
+
+const MAX_ENTRIES: usize = 50;
+
+impl History {
+    /// `backups` ne contient que des sauvegardes de cette session : il est vidé au départ.
+    pub fn new(backups: PathBuf) -> Result<Self> {
+        if backups.exists() {
+            let _ = fs::remove_dir_all(&backups);
+        }
+        fs::create_dir_all(&backups)?;
+        Ok(Self { backups, entries: Vec::new(), counter: 0, use_trash: true })
+    }
+
+    /// Supprime sans corbeille. Pour les tests et les systèmes qui n'en ont pas.
+    pub fn without_trash(mut self) -> Self {
+        self.use_trash = false;
+        self
+    }
+
+    pub fn undo_label(&self) -> Option<&str> {
+        self.entries.last().map(|e| e.label.as_str())
+    }
+
+    fn push(&mut self, label: impl Into<String>, steps: Vec<Undo>) {
+        if steps.is_empty() {
+            return;
+        }
+        self.entries.push(Entry { label: label.into(), steps });
+        if self.entries.len() > MAX_ENTRIES {
+            for step in self.entries.remove(0).steps {
+                if let Undo::Restore { backup, .. } = step {
+                    let _ = fs::remove_file(backup);
+                }
+            }
+        }
+    }
+
+    fn backup(&mut self, path: &Path) -> Result<Undo> {
+        self.counter += 1;
+        let backup = self.backups.join(format!("{:06}", self.counter));
+        fs::copy(path, &backup).with_context(|| format!("sauvegarde de {}", path.display()))?;
+        Ok(Undo::Restore { path: path.to_path_buf(), backup })
+    }
+
+    fn discard(&self, path: &Path) -> Result<()> {
+        if self.use_trash {
+            trash::delete(path).with_context(|| format!("mise à la corbeille de {}", path.display()))
+        } else {
+            fs::remove_file(path).with_context(|| format!("suppression de {}", path.display()))
+        }
+    }
+
+    /// Annule la dernière opération et renvoie son nom.
+    pub fn undo(&mut self) -> Result<Option<String>> {
+        let Some(entry) = self.entries.pop() else {
+            return Ok(None);
+        };
+        for step in entry.steps.into_iter().rev() {
+            match step {
+                Undo::Restore { path, backup } => {
+                    write_atomic(&path, &fs::read(&backup)?)?;
+                    let _ = fs::remove_file(backup);
+                }
+                Undo::Remove { path, stamp } => {
+                    // Modifié depuis par un autre programme : on n'y touche pas.
+                    if Stamp::of(&path).is_ok_and(|now| now == stamp) {
+                        self.discard(&path)?;
+                    }
+                }
+                Undo::RemoveFolder(path) => {
+                    // Échoue si le dossier n'est plus vide, et c'est voulu.
+                    let _ = fs::remove_dir(path);
+                }
+                Undo::MoveBack { from, to } => {
+                    if to.symlink_metadata().is_ok() {
+                        bail!("« {} » existe de nouveau : annulation impossible.", name_of(&to));
+                    }
+                    move_file(&from, &to)?;
+                }
+            }
+        }
+        Ok(Some(entry.label))
+    }
+
+    pub fn create_folder(&mut self, parent: &Path, name: &str) -> Result<PathBuf> {
+        check_name(name)?;
+        let path = parent.join(name);
+        if path.symlink_metadata().is_ok() {
+            bail!("« {name} » existe déjà.");
+        }
+        fs::create_dir(&path)?;
+        self.push(format!("Créer « {name} »"), vec![Undo::RemoveFolder(path.clone())]);
+        Ok(path)
+    }
+
+    /// Renomme un fichier (l'extension est conservée) ou un dossier.
+    pub fn rename(&mut self, path: &Path, name: &str) -> Result<PathBuf> {
+        check_name(name)?;
+        let mut file_name = name.to_owned();
+        if path.is_file()
+            && let Some(ext) = path.extension()
+        {
+            file_name.push('.');
+            file_name.push_str(&ext.to_string_lossy());
+        }
+        let target = path.with_file_name(&file_name);
+        if target == path {
+            return Ok(target);
+        }
+        let only_case = name_of(path).to_lowercase() == file_name.to_lowercase();
+        if target.symlink_metadata().is_ok() && !only_case {
+            bail!("« {file_name} » existe déjà.");
+        }
+        fs::rename(path, &target)?;
+        self.push(
+            format!("Renommer « {} »", name_of(path)),
+            vec![Undo::MoveBack { from: target.clone(), to: path.to_path_buf() }],
+        );
+        Ok(target)
+    }
+
+    pub fn move_to(&mut self, paths: &[PathBuf], folder: &Path) -> Result<Vec<PathBuf>> {
+        let (mut steps, mut targets, mut failure) = (Vec::new(), Vec::new(), None);
+        for path in paths {
+            if path.parent() == Some(folder) {
+                continue;
+            }
+            let target = free_path_like(folder, path);
+            if let Err(e) = move_file(path, &target) {
+                failure = Some(e);
+                break;
+            }
+            steps.push(Undo::MoveBack { from: target.clone(), to: path.clone() });
+            targets.push(target);
+        }
+        self.push(plural("Déplacer", steps.len()), steps);
+        failure.map_or(Ok(targets), Err)
+    }
+
+    /// Copie des fichiers venus d'ailleurs ; les originaux ne bougent pas.
+    pub fn import(&mut self, paths: &[PathBuf], folder: &Path) -> Result<Vec<PathBuf>> {
+        let (mut steps, mut targets, mut failure) = (Vec::new(), Vec::new(), None);
+        for path in paths {
+            let target = free_path_like(folder, path);
+            if let Err(e) = fs::copy(path, &target) {
+                failure = Some(anyhow::Error::new(e).context(format!("copie de {}", path.display())));
+                break;
+            }
+            steps.push(Undo::Remove { stamp: Stamp::of(&target)?, path: target.clone() });
+            targets.push(target);
+        }
+        self.push(plural("Importer", steps.len()), steps);
+        failure.map_or(Ok(targets), Err)
+    }
+
+    pub fn delete(&mut self, paths: &[PathBuf]) -> Result<()> {
+        let (mut steps, mut failure) = (Vec::new(), None);
+        for path in paths {
+            match self.backup(path).and_then(|undo| self.discard(path).map(|()| undo)) {
+                Ok(undo) => steps.push(undo),
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            }
+        }
+        self.push(plural("Supprimer", steps.len()), steps);
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Remplace le contenu d'un fichier.
+    pub fn replace(&mut self, label: &str, path: &Path, bytes: &[u8]) -> Result<()> {
+        self.change(label, Change { replace: Some((path, bytes)), ..Default::default() }).map(drop)
+    }
+
+    /// Écrit tout d'abord, puis met à la corbeille ce qui a été remplacé : si une écriture
+    /// échoue, rien n'a été supprimé. Renvoie les fichiers créés.
+    pub fn change(&mut self, label: &str, change: Change) -> Result<Vec<PathBuf>> {
+        let (mut steps, mut created) = (Vec::new(), Vec::new());
+        let result = (|| -> Result<()> {
+            if let Some((path, bytes)) = change.replace {
+                let undo = self.backup(path)?;
+                write_atomic(path, bytes)?;
+                steps.push(undo);
+            }
+            for file in change.create {
+                let target = free_path(file.folder, &file.stem, "pdf");
+                write_atomic(&target, &file.bytes)?;
+                steps.push(Undo::Remove { stamp: Stamp::of(&target)?, path: target.clone() });
+                created.push(target);
+            }
+            for path in change.discard {
+                let undo = self.backup(path)?;
+                self.discard(path)?;
+                steps.push(undo);
+            }
+            Ok(())
+        })();
+        self.push(label, steps);
+        result.map(|()| created)
+    }
+}
+
+/// PDF à créer, sous un nom libre.
+pub struct NewFile<'a> {
+    pub folder: &'a Path,
+    pub stem: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+pub struct Change<'a> {
+    pub replace: Option<(&'a Path, &'a [u8])>,
+    pub create: Vec<NewFile<'a>>,
+    pub discard: &'a [PathBuf],
+}
+
+fn plural(verb: &str, n: usize) -> String {
+    format!("{verb} {n} élément{}", if n > 1 { "s" } else { "" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> (tempfile::TempDir, History) {
+        let dir = tempfile::tempdir().unwrap();
+        let history = History::new(dir.path().join("undo")).unwrap().without_trash();
+        (dir, history)
+    }
+
+    #[test]
+    fn natural_order() {
+        let mut names = ["Page 10", "page 2", "Page 1", "annexe"];
+        names.sort_by_cached_key(|n| sort_key(n));
+        assert_eq!(names, ["annexe", "Page 1", "page 2", "Page 10"]);
+    }
+
+    #[test]
+    fn windows_names() {
+        for bad in ["", " ", "a/b", "a:b", "con", "COM1", "nul.txt", "fin.", "a\u{7}"] {
+            assert!(check_name(bad).is_err(), "{bad:?}");
+        }
+        for good in ["Reçu été 2026", "console", "COMx", "aéé1"] {
+            assert!(check_name(good).is_ok(), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn delete_and_undo_restores_content() {
+        let (dir, mut h) = setup();
+        let file = dir.path().join("a.pdf");
+        fs::write(&file, b"contenu").unwrap();
+        h.delete(std::slice::from_ref(&file)).unwrap();
+        assert!(!file.exists());
+        assert_eq!(h.undo().unwrap().unwrap(), "Supprimer 1 élément");
+        assert_eq!(fs::read(&file).unwrap(), b"contenu");
+        assert!(h.undo().unwrap().is_none());
+    }
+
+    #[test]
+    fn import_never_overwrites() {
+        let (dir, mut h) = setup();
+        let (from, to) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        fs::write(from.join("a.pdf"), b"neuf").unwrap();
+        fs::write(to.join("a.pdf"), b"ancien").unwrap();
+        let made = h.import(&[from.join("a.pdf")], &to).unwrap();
+        assert_eq!(made, [to.join("a (2).pdf")]);
+        assert_eq!(fs::read(to.join("a.pdf")).unwrap(), b"ancien");
+        h.undo().unwrap();
+        assert!(!made[0].exists() && from.join("a.pdf").exists());
+    }
+
+    #[test]
+    fn undo_of_a_creation_keeps_a_file_edited_since() {
+        let (dir, mut h) = setup();
+        let source = dir.path().join("a.txt");
+        fs::write(&source, b"1").unwrap();
+        let to = dir.path().join("dst");
+        fs::create_dir(&to).unwrap();
+        let made = h.import(&[source], &to).unwrap();
+        fs::write(&made[0], b"travail de l'utilisateur").unwrap();
+        h.undo().unwrap();
+        assert!(made[0].exists());
+    }
+
+    #[test]
+    fn a_failed_write_deletes_nothing() {
+        let (dir, mut h) = setup();
+        let file = dir.path().join("a.pdf");
+        fs::write(&file, b"x").unwrap();
+        let missing = dir.path().join("absent");
+        let create = vec![NewFile { folder: &missing, stem: "b".into(), bytes: vec![1] }];
+        let discard = std::slice::from_ref(&file);
+        assert!(h.change("Séparer", Change { replace: None, create, discard }).is_err());
+        assert!(file.exists());
+    }
+
+    #[test]
+    fn move_and_rename_can_be_undone() {
+        let (dir, mut h) = setup();
+        let file = dir.path().join("a.pdf");
+        fs::write(&file, b"x").unwrap();
+        let folder = h.create_folder(dir.path(), "Reçus").unwrap();
+        let moved = h.move_to(std::slice::from_ref(&file), &folder).unwrap();
+        let renamed = h.rename(&moved[0], "b").unwrap();
+        assert_eq!(renamed, folder.join("b.pdf"));
+        for _ in 0..3 {
+            h.undo().unwrap();
+        }
+        assert!(file.exists() && !folder.exists());
+    }
+}

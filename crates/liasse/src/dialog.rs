@@ -1,0 +1,140 @@
+//! Fenêtres de saisie.
+
+use std::path::PathBuf;
+
+use eframe::egui::{self, Id, Key, Modal, RichText};
+use liasse_core::pages::Info;
+
+use crate::app::App;
+use crate::theme;
+
+pub enum Dialog {
+    NewFolder { parent: PathBuf, name: String },
+    Rename { path: PathBuf, name: String },
+    Properties { path: PathBuf, info: Option<Info> },
+    /// Texte d'une note ou d'un cadre, avant de le poser.
+    AnnotationText { target: TextTarget, text: String },
+    About,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TextTarget {
+    Note { page: usize, at: [f32; 2] },
+    Box { page: usize, rect: liasse_core::geom::Rect },
+}
+
+enum Outcome {
+    Stay,
+    Cancel,
+    Accept,
+}
+
+impl App {
+    pub fn show_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.dialog.take() else { return };
+        let response = Modal::new(Id::unique("dialogue"));
+        let frame = egui::Frame::window(&ctx.global_style()).inner_margin(18);
+        let response = response.frame(frame).show(ctx, |ui| {
+            ui.set_width(380.0);
+            body(ui, &mut dialog)
+        });
+        let outcome = if response.should_close() { Outcome::Cancel } else { response.inner };
+        match outcome {
+            Outcome::Stay => self.dialog = Some(dialog),
+            Outcome::Cancel => {}
+            Outcome::Accept => self.accept(dialog),
+        }
+    }
+
+    fn accept(&mut self, dialog: Dialog) {
+        match dialog {
+            Dialog::NewFolder { parent, name } => self.create_folder(parent, name),
+            Dialog::Rename { path, name } => self.rename(path, name),
+            Dialog::Properties { path, info: Some(info) } => self.set_properties(path, info),
+            Dialog::AnnotationText { target, text } => self.add_text_annotation(target, text),
+            Dialog::Properties { .. } | Dialog::About => {}
+        }
+    }
+}
+
+fn body(ui: &mut egui::Ui, dialog: &mut Dialog) -> Outcome {
+    match dialog {
+        Dialog::NewFolder { name, .. } => one_line(ui, "Nouveau dossier", "Nom du dossier", name, "Créer"),
+        Dialog::Rename { name, .. } => one_line(ui, "Renommer", "Nouveau nom", name, "Renommer"),
+        Dialog::Properties { info, .. } => {
+            ui.heading("Propriétés");
+            let Some(info) = info else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Lecture du document");
+                });
+                return if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay };
+            };
+            egui::Grid::new("proprietes").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                for (label, value) in [
+                    ("Titre", &mut info.title),
+                    ("Auteur", &mut info.author),
+                    ("Sujet", &mut info.subject),
+                    ("Mots-clés", &mut info.keywords),
+                ] {
+                    let label = ui.label(label);
+                    ui.add(egui::TextEdit::singleline(value).desired_width(280.0)).labelled_by(label.id);
+                    ui.end_row();
+                }
+            });
+            buttons(ui, "Enregistrer", true)
+        }
+        Dialog::AnnotationText { target, text } => {
+            ui.heading(match target {
+                TextTarget::Note { .. } => "Note",
+                TextTarget::Box { .. } => "Texte",
+            });
+            let edit = ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY));
+            if ui.memory(|m| m.focused().is_none()) {
+                edit.request_focus();
+            }
+            buttons(ui, "Poser", !text.trim().is_empty())
+        }
+        Dialog::About => {
+            ui.heading("Liasse");
+            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+            ui.label("Gestion de documents numérisés, pour Windows.");
+            ui.label(
+                RichText::new(
+                    "Projet indépendant, sans lien avec Tungsten Automation ni PaperPort. \
+                     Rendu des PDF : PDFium (BSD, Apache 2.0). Icônes : Phosphor (MIT).",
+                )
+                .color(theme::palette(ui.ctx()).muted),
+            );
+            if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
+        }
+    }
+}
+
+fn one_line(ui: &mut egui::Ui, title: &str, label: &str, value: &mut String, action: &str) -> Outcome {
+    ui.heading(title);
+    let label = ui.label(label);
+    let edit = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY)).labelled_by(label.id);
+    if ui.memory(|m| m.focused().is_none()) && !edit.lost_focus() {
+        edit.request_focus();
+    }
+    let ready = !value.trim().is_empty();
+    if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && ready {
+        return Outcome::Accept;
+    }
+    buttons(ui, action, ready)
+}
+
+fn buttons(ui: &mut egui::Ui, action: &str, ready: bool) -> Outcome {
+    ui.add_space(4.0);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if ui.add_enabled(ready, egui::Button::new(action)).clicked() {
+            Outcome::Accept
+        } else if ui.button("Annuler").clicked() {
+            Outcome::Cancel
+        } else {
+            Outcome::Stay
+        }
+    })
+    .inner
+}

@@ -1,0 +1,80 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PDFIUM_TAG: chromium%2F8218
+  PDFIUM_SHA256: b2618ee0062c49b784d42457f8ec9a7fa600f2068f3a3da29abed81966eae6ec
+  # Aucune bibliothèque Visual C++ à installer à côté du programme.
+  RUSTFLAGS: -C target-feature=+crt-static
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-
+
+      - name: PDFium
+        shell: bash
+        run: |
+          curl -sSfL -o pdfium.tgz "https://github.com/bblanchon/pdfium-binaries/releases/download/$PDFIUM_TAG/pdfium-win-x64.tgz"
+          echo "$PDFIUM_SHA256  pdfium.tgz" | sha256sum -c
+          mkdir pdfium && tar -xzf pdfium.tgz -C pdfium
+          echo "LIASSE_PDFIUM_DIR=$(cygpath -w "$PWD/pdfium/bin")" >> "$GITHUB_ENV"
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Compilation
+        run: cargo build --release --locked
+
+      - name: Paquet
+        shell: bash
+        run: |
+          mkdir -p paquet/Liasse
+          cp target/release/liasse.exe pdfium/bin/pdfium.dll paquet/Liasse/
+          cp -r pdfium/licenses paquet/Liasse/licences-pdfium
+          cp pdfium/LICENSE paquet/Liasse/licences-pdfium/
+
+      - name: Mesures
+        shell: bash
+        run: |
+          cargo run --release --locked -p liasse-core --example mesures -- essai | tee mesures.md
+          { echo "### Mesures sur cette machine"; cat mesures.md; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Lancement du programme livré
+        shell: pwsh
+        run: ./.github/lancement.ps1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Liasse-windows
+          path: paquet/
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: captures
+          path: |
+            captures/
+            mesures.md
+          if-no-files-found: ignore
