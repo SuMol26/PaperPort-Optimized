@@ -1,77 +1,202 @@
 # Options de PaperPort 14 et état dans Liasse
 
-Liste établie d'après le [guide de démarrage officiel 14.8](https://docshield.tungstenautomation.com/PaperPort/en_US/14.8.0-mq4gqduurk/print/TungstenPaperPortGettingStartedGuide_EN.pdf)
-et l'[aide en ligne 14.7](https://docshield.tungstenautomation.com/PaperPort/en_US/14.7.0-ng2rrq9m4g/help/Content/idh_new_features.htm).
-Elle sera complétée par l'inventaire du logiciel installé.
+But : retrouver 100 % des options. Sur 131 lignes, **29 faites, 11 en partie, 91 à faire**.
+Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
+
+Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
+(PaperPort 14.5, édition SE, accès privé), qui détaille chaque réglage, et le
+[guide officiel 14.8](https://docshield.tungstenautomation.com/PaperPort/en_US/14.8.0-mq4gqduurk/print/TungstenPaperPortGettingStartedGuide_EN.pdf)
+pour les options absentes de l'édition SE.
 
 ✅ fait · 🟡 en partie · ⬜ à faire
 
-## Bureau et dossiers
+## Bureau et affichage
 
 | Option | État | Remarque |
 |---|---|---|
-| Vignettes, liste détaillée, taille réglable | ✅ | |
-| Ruban, barre d'accès rapide personnalisable | ✅ | Clic droit sur une commande |
-| Dossiers : ajouter, retirer, créer, couleur | ✅ | |
-| Bureau divisé en deux, espaces de travail, signets | ⬜ | |
-| Notes de dossier (sujet, auteur, mots-clés par défaut) | ⬜ | |
-| Importer une structure de dossiers (fichier texte) | ⬜ | |
-| Dossiers surveillés et messagerie (DesktopDelivery) | 🟡 | Le dossier affiché se met à jour seul |
-| Enregistrer une vignette comme image | ⬜ | |
+| Vignettes et liste détaillée, taille réglable | ✅ |  |
+| Volet des dossiers, masquable | ✅ |  |
+| Ruban et barre d'accès rapide personnalisable | ✅ |  |
+| Tri par nom, taille, type, date de modification | ✅ |  |
+| Tout sélectionner, Ctrl+clic, Maj+clic | ✅ |  |
+| Thème clair ou sombre | ✅ |  |
+| Navigation entre dossiers | 🟡 | Fil d'Ariane ; pas encore d'historique « Précédent » |
+| Barre d'état | 🟡 | Nombre et taille ; il manque résolution et couleurs |
+| Grandes icônes, petites icônes, liste simple | ⬜ |  |
+| Tri par date de création | ⬜ |  |
+| Colonnes au choix en mode Détails (résolution, profondeur…) | ⬜ |  |
+| Sélection au cadre à la souris, tout désélectionner | ⬜ |  |
+| Navigateur de pages sur la vignette d'un document de plusieurs pages | ⬜ |  |
+| Actualiser ou enregistrer une vignette | ⬜ |  |
+| Raccourcis clavier personnalisables, et reprise de ceux de PaperPort | ⬜ |  |
+| Thèmes de couleurs supplémentaires | ⬜ |  |
+| Bureau en deux parties, espaces de travail et signets | ⬜ | Édition Professional |
+| Aide intégrée et guides | ⬜ |  |
 
-## Documents et pages
+## Dossiers
 
 | Option | État | Remarque |
 |---|---|---|
-| Empiler, séparer | ✅ | Par glisser-déposer ou par le ruban |
-| Réordonner, insérer, extraire, supprimer, tourner | ✅ | |
-| Combiner avec mise à l'échelle, planche de vignettes | ⬜ | |
-| Propriétés : titre, auteur, sujet, mots-clés | 🟡 | PDF seulement, un document à la fois |
-| Dupliquer, renommer, corbeille | ✅ | |
-| Convertir une image en PDF | ✅ | JPEG repris sans perte |
-| Enregistrer sous (JPEG, TIFF, XPS…) | ⬜ | |
-| Protéger un PDF par mot de passe | 🟡 | Lecture seulement |
-| Fichiers MAX | ⬜ | Format fermé, faisabilité à étudier |
-| Word, Excel, texte… | 🟡 | Affichés, ouverts par leur programme |
+| Ajouter et retirer un dossier sans le supprimer du disque | ✅ |  |
+| Créer un dossier | ✅ |  |
+| Déplacer un document vers un dossier, par glisser-déposer | ✅ |  |
+| Renommer | 🟡 | Sous-dossiers ; pas le nom affiché d'un dossier de premier niveau |
+| Couleurs | 🟡 | 6 couleurs, pour les dossiers de premier niveau ; PaperPort en propose 28, pour tous |
+| Gestionnaire de dossiers : changer l'ordre | ⬜ |  |
+| Copier, déplacer, supprimer un dossier entier | ⬜ |  |
+| Propriétés, partage et sécurité Windows | ⬜ |  |
+| Notes de dossier appliquées aux nouveaux documents | ⬜ |  |
+| Dossier de démarrage au choix | ⬜ |  |
+| Créer des dossiers depuis un fichier texte | ⬜ | Édition Professional |
+| Dossiers et messageries surveillés (DesktopDelivery) | ⬜ | Édition Professional |
+
+## Documents
+
+| Option | État | Remarque |
+|---|---|---|
+| Ouvrir dans la visionneuse ou avec le programme associé | ✅ |  |
+| Montrer dans l'Explorateur | ✅ |  |
+| Renommer, dupliquer, mettre à la corbeille | ✅ |  |
+| Importer par bouton ou par glisser-déposer | ✅ |  |
+| Annuler, sur 50 opérations | ✅ |  |
+| Convertir une image en PDF | ✅ |  |
+| Reproduire | 🟡 | L'objet entier ; la page seule passe par « Extraire » |
+| Propriétés | 🟡 | Titre, auteur, sujet, mots-clés d'un PDF ; pas les autres formats ni les propriétés personnalisées |
+| Formats lus | 🟡 | PDF, JPEG, PNG, TIFF, BMP, GIF, WebP ; il manque PCX, DCX et MAX |
+| Rétablir (Ctrl+Y) | ⬜ |  |
+| Copier, couper, coller des documents | ⬜ |  |
+| Ouvrir avec un programme au choix | ⬜ |  |
+| Enregistrer sous : autre format, couleur, résolution, qualité | ⬜ |  |
+| Variantes TIFF : Groupe 4, LZW, plusieurs pages | ⬜ |  |
+| Nom automatique des documents importés (date, suffixe) | ⬜ |  |
+| Papier peint Windows | ⬜ |  |
+| Conversion des fichiers MAX | ⬜ | Format fermé, faisabilité à étudier |
+| Vérification des dossiers et des PDF abîmés | ⬜ |  |
+
+## Piles et pages
+
+| Option | État | Remarque |
+|---|---|---|
+| Empiler et défaire la pile | ✅ |  |
+| Réordonner les pages par glisser-déposer | ✅ |  |
+| Insérer, extraire, supprimer, tourner | ✅ |  |
+| Rotation | 🟡 | 90° à gauche et à droite ; pas de 180° direct ni de choix pages paires ou impaires |
+| Combiner quatre pages par page, ou à la taille d'origine | ⬜ |  |
+| Planche de vignettes | ⬜ |  |
+| Garder les originaux après l'empilage | ⬜ | Liasse les met à la corbeille |
+| Insérer un document à la page affichée, par glisser-déposer | ⬜ |  |
+| Copier et coller des pages | ⬜ |  |
+| Recadrer les pages d'un PDF | ⬜ |  |
+| Numéroter les pages | ⬜ |  |
+| PDF vide, au format choisi | ⬜ |  |
+
+## Visionneuse
+
+| Option | État | Remarque |
+|---|---|---|
+| Zoom avant, arrière, largeur, page entière, taille réelle | ✅ |  |
+| Volet des pages, page précédente et suivante | ✅ |  |
+| Copier le texte d'une page ou d'une zone | ✅ |  |
+| Rechercher dans le document, précédent et suivant | ✅ |  |
+| Aller à une page par son numéro | ⬜ |  |
+| Document précédent et suivant du bureau | ⬜ |  |
+| Adapter à la hauteur ou à la section visible | ⬜ |  |
+| Une page, double page, continue | ⬜ | Liasse affiche les pages en continu |
+| Respecter la casse, mot entier | ⬜ |  |
+| Zoom par défaut au choix | ⬜ |  |
+| Plusieurs fenêtres, écran partagé | ⬜ |  |
+| Vues précédente et suivante, rotation de l'affichage seul | ⬜ |  |
+| Signets, liens, porte-documents PDF | ⬜ |  |
 
 ## Annotations
 
 | Option | État | Remarque |
 |---|---|---|
-| Note, texte, surligneur, crayon, trait, flèche, tampon | ✅ | Annotations PDF standard |
-| Déplacer, effacer | ✅ | |
-| Modifier le texte ou la couleur après coup | ⬜ | |
-| Tampons image, tampons dynamiques (date) | ⬜ | |
-| Annoter une image sans la convertir | ⬜ | |
+| Note, texte, surlignage, main levée, trait, flèche simple, cadre | ✅ |  |
+| Couleur et épaisseur au choix | ✅ |  |
+| Sélectionner, déplacer, effacer | ✅ |  |
+| Tampons | 🟡 | Texte libre ; pas d'image, de tampon dynamique ni de bibliothèque |
+| Flèche double, extrémités, pointillés, opacité | ⬜ |  |
+| Police, style et alignement du texte | ⬜ |  |
+| Redimensionner, modifier le texte ou la couleur après coup | ⬜ |  |
+| Tout sélectionner, copier, coller une annotation | ⬜ |  |
+| Masquer ou afficher les annotations, réduire les notes | ⬜ |  |
+| Volet des commentaires : réponses, états, tri | ⬜ |  |
+| Annoter une image sans la convertir | ⬜ |  |
 
 ## Recherche
 
 | Option | État | Remarque |
 |---|---|---|
-| Nom, titre, auteur, sujet, mots-clés, notes, contenu | ✅ | |
-| Dossier, sous-dossiers, partout | ✅ | |
-| Correspondance exacte | ✅ | |
-| Correspondance approchée (fautes) | ⬜ | |
-| Choix des champs à chercher | ⬜ | |
-| Planification de l'index | ⬜ | L'index se met à jour seul |
+| Tous les dossiers, dossier actuel, avec ou sans sous-dossiers | ✅ |  |
+| Nom, titre, auteur, sujet, mots-clés, annotations | ✅ |  |
+| Expression exacte | ✅ |  |
+| Contenu de tous les documents ayant du texte | ✅ | Absent de l'édition SE installée |
+| Résultats | 🟡 | Vignette, nom, dossier, extrait ; pas de tri ni de colonnes |
+| Choix des propriétés à chercher | ⬜ |  |
+| Correspondance approchée | ⬜ |  |
+| Index planifié | ⬜ | Édition Professional ; celui de Liasse se met à jour seul |
 
-## Numérisation, OCR, image
-
-| Option | État | Remarque |
-|---|---|---|
-| Numériser (TWAIN, WIA), profils, recto verso | ⬜ | |
-| OCR, PDF avec texte, copier le texte d'une image | ⬜ | |
-| Redresser, recadrer, gomme, taches, trous, bords noirs | ⬜ | |
-| Amélioration, netteté, yeux rouges, niveaux, inversion | ⬜ | |
-| PDF compressé MRC | ⬜ | |
-
-## Envoi et formulaires
+## Numérisation
 
 | Option | État | Remarque |
 |---|---|---|
-| Ouvrir avec le programme associé | ✅ | |
-| Barre d'envoi (courriel, programmes, impression) | ⬜ | |
-| Imprimante « Imprimer vers » | ⬜ | |
-| Remplir un formulaire PDF | ⬜ | |
-| Rendre un formulaire remplissable (FormTyper) | ⬜ | |
-| Evernote, SharePoint, FTP, publication web | ⬜ | |
+| Choix du scanner (TWAIN, WIA, ISIS) et assistant de test | ⬜ |  |
+| Numériser maintenant, assistant de capture, recto verso | ⬜ |  |
+| Cinq profils fournis et leurs réglages | ⬜ |  |
+| Créer et supprimer des profils | ⬜ | Grisé dans l'édition SE |
+| Mode, résolution, taille, orientation, filtre, luminosité, contraste | ⬜ |  |
+| Nom automatique : préfixe, suffixe, séparateur, aperçu | ⬜ |  |
+| Une page par fichier, page blanche comme séparateur, pages blanches retirées | ⬜ |  |
+| Sortie vers image, PDF, Word, Excel ou texte | ⬜ |  |
+| Boutons physiques du scanner, appareils photo | ⬜ |  |
+| ScanDirect, numérisation sans ouvrir le bureau | ⬜ |  |
+
+## Retouche d'image (outils SET)
+
+| Option | État | Remarque |
+|---|---|---|
+| Sélection, recadrer, effacer l'intérieur ou l'extérieur, gomme | ⬜ |  |
+| Redresser, à la main ou automatiquement | ⬜ |  |
+| Recadrage automatique, bordures noires, perforations | ⬜ |  |
+| Améliorer automatiquement, neuf variantes au choix | ⬜ |  |
+| Luminosité, contraste, couleur, nuances, netteté | ⬜ |  |
+| Points blanc et noir | ⬜ |  |
+| Convertir les couleurs, inverser | ⬜ |  |
+| Renforcer les lignes, supprimer les parasites, nettoyer | ⬜ |  |
+| Yeux rouges | ⬜ |  |
+| Redimensionner, changer la résolution | ⬜ |  |
+| Appliquer à plusieurs documents à la fois | ⬜ |  |
+
+## OCR et conversion
+
+| Option | État | Remarque |
+|---|---|---|
+| Copier ou afficher le texte d'une image | ⬜ |  |
+| PDF image avec recherches | ⬜ |  |
+| Choix de la langue (environ 120) | ⬜ |  |
+| Sortie Word, Excel, RTF, HTML, WordPerfect, texte, CSV | ⬜ |  |
+| Compression MRC | ⬜ | Grisé dans l'édition SE |
+
+## Impression et envoi
+
+| Option | État | Remarque |
+|---|---|---|
+| Imprimer : pages, copies, pages par feuille, annotations | ⬜ |  |
+| Imprimante virtuelle vers PDF | ⬜ |  |
+| Barre Envoyer vers, options et nouveaux liens | ⬜ |  |
+| Courriel et destinataires rapides | ⬜ |  |
+| Paint, WordPad, Bloc-notes, Word, Excel et autres programmes | ⬜ |  |
+| Fax | ⬜ |  |
+| FTP, SharePoint, Evernote | ⬜ |  |
+| Synchronisation en ligne (PaperPort Anywhere, Cloud Connector) | ⬜ | Services anciens, à remplacer ou abandonner |
+
+## Protection et formulaires
+
+| Option | État | Remarque |
+|---|---|---|
+| PDF protégés | 🟡 | Lecture avec mot de passe ; ni création, ni modification |
+| Poser un mot de passe et des permissions | ⬜ |  |
+| Remplir un formulaire, calculs | ⬜ |  |
+| Rendre un formulaire remplissable (FormTyper) | ⬜ |  |
+| Vérifier une signature | ⬜ |  |
