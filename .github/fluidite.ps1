@@ -1,6 +1,7 @@
 # Mesure la fluidité du programme livré comme la ressent la main : délai entre l'arrivée de
 # la souris sur un bouton et son changement à l'écran, puis retard de la fenêtre qu'on déplace.
 $ErrorActionPreference = 'Stop'
+. ./.github/fenetre.ps1
 Remove-Item Env:LIASSE_PDFIUM_DIR -ErrorAction Ignore
 Add-Type -TypeDefinition @'
 using System;
@@ -20,6 +21,7 @@ public static class Fluidite {
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr w, ref Point p);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr w);
     [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
 
@@ -35,6 +37,8 @@ public static class Fluidite {
         SetForegroundWindow(w);
         Thread.Sleep(300);
     }
+
+    public static void Ferme(IntPtr w) { PostMessage(w, 0x10, IntPtr.Zero, IntPtr.Zero); }
 
     public static string Survol(IntPtr w, int essais) {
         var o = new Point(); ClientToScreen(w, ref o);
@@ -85,9 +89,7 @@ function Measure-App($mode) {
     @{ roots = @(@{ path = $docs; color = 0 }); theme = 'Light' } | ConvertTo-Json -Depth 4 |
         Set-Content -Encoding utf8NoBOM "$data/reglages.json"
     $app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    while ($app.MainWindowHandle -eq 0 -and $clock.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 10; $app.Refresh() }
-    $w = $app.MainWindowHandle
+    $w = Wait-Window $app
     [Fluidite]::Place($w)
     $lines = @("| Survol d'un bouton, pendant l'indexation ($mode) | $([Fluidite]::Survol($w, 10)) |")
     Start-Sleep -Seconds 15
@@ -95,9 +97,10 @@ function Measure-App($mode) {
     $lines += "| Retard de la fenêtre déplacée ($mode) | $([Fluidite]::Deplacement($w)) |"
     $lines | ForEach-Object { Write-Host $_ }
     $lines | Add-Content $env:GITHUB_STEP_SUMMARY
-    $app.CloseMainWindow() | Out-Null
+    [Fluidite]::Ferme($w)
     if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
 }
 "`n### Fluidité (machine sans carte graphique)`n`n| Geste | Délai |`n|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
+Measure-App 'avant'
 Measure-App 'fifo'
 Measure-App 'direct'
