@@ -22,7 +22,10 @@ use crate::scan::{Listing, Request, Scanner};
 use crate::settings::{Root, Settings, ThemeChoice, ViewMode};
 use crate::theme;
 use crate::viewer::{Tool, Viewer, Zoom};
-use crate::widgets::{ThumbStore, ribbon_button};
+use crate::widgets::{ThumbStore, quick_button, ribbon_button};
+
+/// Tailles proposées pour toute l'interface.
+const SCALES: [f32; 4] = [1.0, 1.15, 1.3, 1.5];
 
 /// Résultat d'une opération sur les fichiers.
 #[derive(Default)]
@@ -138,6 +141,7 @@ impl App {
             now: 0.0,
         };
         app.apply_theme(ctx);
+        ctx.set_zoom_factor(app.settings.interface_scale.clamp(SCALES[0], SCALES[SCALES.len() - 1]));
         if let Some(root) = app.settings.roots.first() {
             app.go_to(root.path.clone());
         }
@@ -239,7 +243,7 @@ impl App {
         let pages = viewer.map_or(0, Viewer::page_count);
         match command {
             Import | NewFolder => self.desktop.folder.is_some() && self.viewer.is_none(),
-            AddRoot | Refresh | ToggleFolders | ToggleTheme | About => true,
+            AddRoot | Refresh | ToggleFolders | ToggleTheme | Enlarge | About => true,
             ViewThumbnails | ViewDetails => self.viewer.is_none(),
             Undo => self.undo_label.is_some() && self.busy.is_none(),
             SelectAll => self.viewer.is_none(),
@@ -327,6 +331,13 @@ impl App {
                     egui::Theme::Dark => ThemeChoice::Light,
                 };
                 self.apply_theme(ctx);
+            }
+            Enlarge => {
+                let next = SCALES.into_iter().find(|&s| s > self.settings.interface_scale + 0.01);
+                self.settings.interface_scale = next.unwrap_or(SCALES[0]);
+                ctx.set_zoom_factor(self.settings.interface_scale);
+                self.toasts.retain(|t| t.error);
+                self.toast(format!("Taille de l'affichage : {:.0} %", self.settings.interface_scale * 100.0), false);
             }
             About => self.dialog = Some(Dialog::About),
             Open => self.open(targets[0].clone()),
@@ -512,21 +523,26 @@ impl App {
         });
     }
 
-    /// Réunit des documents. Le premier donne son nom et sa place à la pile.
+    /// Réunit des documents, dans l'ordre donné. Des pages séparées retrouvent le nom de leur
+    /// document ; sinon le premier donne son nom et sa place à la pile.
     pub fn stack(&mut self, paths: Vec<PathBuf>) {
         self.run("Empilage", paths.clone(), move |history| {
             let bytes = pages::stack(&paths)?;
             let first = &paths[0];
-            let select = if Kind::of(first) == Kind::Pdf {
+            let folder = first.parent().unwrap_or(Path::new("."));
+            let stems: Vec<_> =
+                paths.iter().map(|p| p.file_stem().unwrap_or_default().to_string_lossy().into_owned()).collect();
+            let select = if let Some(name) = pages::original_name(&stems) {
+                let create = vec![NewFile { folder, stem: name.to_owned(), bytes }];
+                history.change("Empiler", Change { replace: None, create, discard: &paths })?
+            } else if Kind::of(first) == Kind::Pdf {
                 history.change(
                     "Empiler",
                     Change { replace: Some((first, &bytes)), create: vec![], discard: &paths[1..] },
                 )?;
                 vec![first.clone()]
             } else {
-                let folder = first.parent().unwrap_or(Path::new("."));
-                let stem = first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                let create = vec![NewFile { folder, stem, bytes }];
+                let create = vec![NewFile { folder, stem: stems[0].clone(), bytes }];
                 history.change("Empiler", Change { replace: None, create, discard: &paths })?
             };
             Ok(Done { select, ..Default::default() })
@@ -625,8 +641,8 @@ impl App {
         }
         if let Some(viewer) = self.viewer.take() {
             self.desktop.select_only(viewer.path);
+            self.tab = Tab::Desktop;
         }
-        self.tab = Tab::Desktop;
     }
 
     fn refresh(&mut self) {
@@ -816,24 +832,19 @@ impl App {
         let mut run = None;
         ui.horizontal(|ui| {
             for &command in &self.settings.quick {
-                let spec = command.spec();
-                let button = egui::Button::new(RichText::new(spec.icon).size(17.0)).frame_when_inactive(false);
-                let mut response = ui.add_enabled(self.enabled(command), button).on_hover_text(spec.label);
+                let mut response = quick_button(ui, command, self.enabled(command));
                 if command == Command::Undo
                     && let Some(label) = &self.undo_label
                 {
                     response = response.on_hover_text(label);
                 }
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Accès rapide : {}", spec.label))
-                });
                 if response.clicked() {
                     run = Some(command);
                 }
             }
             ui.separator();
             for spec in TABS {
-                let text = RichText::new(spec.name).size(14.0);
+                let text = RichText::new(spec.name).size(16.0);
                 if ui.selectable_label(self.tab == spec.tab, text).clicked() {
                     self.tab = spec.tab;
                 }

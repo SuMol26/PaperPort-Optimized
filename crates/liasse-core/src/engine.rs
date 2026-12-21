@@ -167,7 +167,11 @@ impl Engine {
         });
         let mut threads = Vec::new();
         let mut spawn = |name: &str, body: Box<dyn FnOnce() + Send>| -> Result<()> {
-            threads.push(thread::Builder::new().name(name.into()).spawn(body)?);
+            let work = move || {
+                yield_to_interface();
+                body();
+            };
+            threads.push(thread::Builder::new().name(name.into()).spawn(work)?);
             Ok(())
         };
 
@@ -329,6 +333,19 @@ impl Drop for Engine {
                 let _ = thread.join();
             }
         }
+    }
+}
+
+/// Place ce fil derrière l'interface : même quand tous les cœurs travaillent, la souris et
+/// la fenêtre répondent d'abord. Sous Linux, l'ordonnanceur s'en charge.
+fn yield_to_interface() {
+    #[cfg(windows)]
+    // SAFETY : ne touche que le fil courant, dont le pseudo-identifiant est toujours valable.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
 

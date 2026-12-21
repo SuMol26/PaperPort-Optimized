@@ -77,21 +77,27 @@ public static class Fluidite {
 '@
 
 $docs = (Resolve-Path essai/documents).Path
-$data = "$PWD/essai/reglages-fluidite"
-New-Item -ItemType Directory -Force $data | Out-Null
-$env:LIASSE_DATA_DIR = $data
-@{ roots = @(@{ path = $docs; color = 0 }); theme = 'Light' } | ConvertTo-Json -Depth 4 |
-    Set-Content -Encoding utf8NoBOM "$data/reglages.json"
-$app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
-$clock = [Diagnostics.Stopwatch]::StartNew()
-while ($app.MainWindowHandle -eq 0 -and $clock.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 10; $app.Refresh() }
-$w = $app.MainWindowHandle
-[Fluidite]::Place($w)
-$lines = @("| Survol d'un bouton, pendant l'indexation | $([Fluidite]::Survol($w, 10)) |")
-Start-Sleep -Seconds 15
-$lines += "| Survol d'un bouton, au repos | $([Fluidite]::Survol($w, 30)) |"
-$lines += "| Retard de la fenêtre déplacée | $([Fluidite]::Deplacement($w)) |"
-$lines | ForEach-Object { Write-Host $_ }
-"`n### Fluidité (machine sans carte graphique)`n`n| Geste | Délai |`n|---|---|", $lines | Add-Content $env:GITHUB_STEP_SUMMARY
-$app.CloseMainWindow() | Out-Null
-if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
+function Measure-App($mode) {
+    $env:LIASSE_PRESENTATION = $mode
+    $data = "$PWD/essai/reglages-fluidite-$mode"
+    New-Item -ItemType Directory -Force $data | Out-Null
+    $env:LIASSE_DATA_DIR = $data
+    @{ roots = @(@{ path = $docs; color = 0 }); theme = 'Light' } | ConvertTo-Json -Depth 4 |
+        Set-Content -Encoding utf8NoBOM "$data/reglages.json"
+    $app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($app.MainWindowHandle -eq 0 -and $clock.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 10; $app.Refresh() }
+    $w = $app.MainWindowHandle
+    [Fluidite]::Place($w)
+    $lines = @("| Survol d'un bouton, pendant l'indexation ($mode) | $([Fluidite]::Survol($w, 10)) |")
+    Start-Sleep -Seconds 15
+    $lines += "| Survol d'un bouton, au repos ($mode) | $([Fluidite]::Survol($w, 30)) |"
+    $lines += "| Retard de la fenêtre déplacée ($mode) | $([Fluidite]::Deplacement($w)) |"
+    $lines | ForEach-Object { Write-Host $_ }
+    $lines | Add-Content $env:GITHUB_STEP_SUMMARY
+    $app.CloseMainWindow() | Out-Null
+    if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
+}
+"`n### Fluidité (machine sans carte graphique)`n`n| Geste | Délai |`n|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
+Measure-App 'fifo'
+Measure-App 'direct'

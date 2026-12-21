@@ -392,7 +392,7 @@ impl Viewer {
                     rect.center_bottom() - vec2(0.0, 10.0),
                     Align2::CENTER_CENTER,
                     (page + 1).to_string(),
-                    FontId::proportional(12.0),
+                    FontId::proportional(14.0),
                     color,
                 );
                 response.widget_info(|| {

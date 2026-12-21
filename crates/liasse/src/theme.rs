@@ -7,6 +7,9 @@ use eframe::egui::{
     TextStyle, Theme, Visuals,
 };
 
+/// Police des icônes pleines, posées sous leur contour pour les colorer.
+pub const SOLID: &str = "icones-pleines";
+
 pub struct Palette {
     pub desk: Color32,
     pub panel: Color32,
@@ -69,10 +72,10 @@ pub fn install(ctx: &Context) {
         ctx.set_visuals_of(theme, visuals(p, base));
         ctx.style_mut_of(theme, |style| {
             style.text_styles = [
-                (TextStyle::Small, 11.5),
-                (TextStyle::Body, 13.5),
-                (TextStyle::Button, 13.5),
-                (TextStyle::Heading, 19.0),
+                (TextStyle::Small, 13.0),
+                (TextStyle::Body, 15.0),
+                (TextStyle::Button, 15.0),
+                (TextStyle::Heading, 21.0),
             ]
             .map(|(s, size)| (s, FontId::proportional(size)))
             .into_iter()
@@ -130,5 +133,7 @@ fn fonts() -> FontDefinitions {
         }
     }
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    let solid = egui_phosphor::Variant::Fill.font_bytes();
+    egui_phosphor::add_font_bytes_as_family(&mut fonts, SOLID, solid);
     fonts
 }

@@ -310,6 +310,29 @@ impl History {
         }
     }
 
+    /// Sauvegarde puis met à la corbeille, en un seul appel au système : sous Windows, chaque
+    /// appel à la corbeille coûte bien plus que les fichiers qu'il contient.
+    fn discard_all(&mut self, paths: &[PathBuf], steps: &mut Vec<Undo>) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let first = steps.len();
+        for path in paths {
+            steps.push(self.backup(path)?);
+        }
+        let result = if self.use_trash {
+            trash::delete_all(paths).context("mise à la corbeille")
+        } else {
+            paths.iter().try_for_each(|path| self.discard(path))
+        };
+        if result.is_err() {
+            // Ce qui n'a pas été supprimé n'a pas à être rétabli.
+            let kept = steps.split_off(first);
+            steps.extend(kept.into_iter().filter(|s| matches!(s, Undo::Restore { path, .. } if !path.exists())));
+        }
+        result
+    }
+
     /// Annule la dernière opération et renvoie son nom.
     pub fn undo(&mut self) -> Result<Option<String>> {
         let Some(entry) = self.entries.pop() else {
@@ -414,18 +437,10 @@ impl History {
     }
 
     pub fn delete(&mut self, paths: &[PathBuf]) -> Result<()> {
-        let (mut steps, mut failure) = (Vec::new(), None);
-        for path in paths {
-            match self.backup(path).and_then(|undo| self.discard(path).map(|()| undo)) {
-                Ok(undo) => steps.push(undo),
-                Err(e) => {
-                    failure = Some(e);
-                    break;
-                }
-            }
-        }
+        let mut steps = Vec::new();
+        let result = self.discard_all(paths, &mut steps);
         self.push(plural("Supprimer", steps.len()), steps);
-        failure.map_or(Ok(()), Err)
+        result
     }
 
     /// Remplace le contenu d'un fichier.
@@ -449,12 +464,7 @@ impl History {
                 steps.push(Undo::Remove { stamp: Stamp::of(&target)?, path: target.clone() });
                 created.push(target);
             }
-            for path in change.discard {
-                let undo = self.backup(path)?;
-                self.discard(path)?;
-                steps.push(undo);
-            }
-            Ok(())
+            self.discard_all(change.discard, &mut steps)
         })();
         self.push(label, steps);
         result.map(|()| created)
