@@ -19,7 +19,13 @@ rfd = "0.18"
 serde.workspace = true
 serde_json.workspace = true
 
+# Direct3D 12 existe sur tout Windows 10 ou 11, même sans pilote graphique (rendu WARP).
+# OpenGL reste compilé, en secours.
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["dx12"] }
+
 [dev-dependencies]
-egui_kittest = "0.38"
+egui_kittest = { version = "0.38", features = ["eframe"] }
 lopdf = { version = "0.48", default-features = false }
 tempfile = "3"

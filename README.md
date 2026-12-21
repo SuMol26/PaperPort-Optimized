@@ -1,2 +1,51 @@
-# PaperPort-Optimized
-Optimized paperport in rust
+# Liasse
+
+Gestion de documents numérisés pour Windows, rapide et légère, écrite en Rust.
+Liasse reprend les usages de PaperPort 14 (bureau de vignettes, piles, annotations,
+recherche) avec un code et une identité visuelle originaux.
+
+« Liasse » est un nom provisoire. Projet indépendant, sans lien avec Tungsten Automation.
+
+## Ce qui marche aujourd'hui
+
+- **Bureau** : vos dossiers Windows tels quels, en vignettes ou en liste, avec couleurs.
+  Un document se glisse dans un dossier pour le déplacer, sur un autre pour les empiler.
+- **Import** : PDF, JPEG, PNG, TIFF (y compris plusieurs pages), BMP, GIF, WebP.
+- **Visionneuse** : zoom, volet des pages, recherche surlignée, PDF protégés en lecture.
+- **Pages** : empiler, séparer, déplacer, tourner, insérer, extraire, supprimer.
+- **Annotations** PDF standard : surligneur, crayon, trait, flèche, cadre, texte, note, tampon.
+- **Recherche** dans le contenu de toute la bibliothèque, sans tenir compte des accents.
+- **Annuler** (Ctrl+Z) pour toutes les opérations sur les fichiers.
+
+La numérisation, l'OCR, la retouche d'image et l'impression ne sont pas encore là :
+[docs/options.md](docs/options.md) suit chaque option de PaperPort 14.
+
+## Essayer
+
+Chaque exécution du workflow « Windows » produit un paquet `Liasse-windows` : le
+décompresser, puis lancer `liasse.exe`. `pdfium.dll` doit rester à côté.
+
+Les réglages, l'index et le cache sont dans `%LOCALAPPDATA%\Liasse`. Vos documents
+restent dans leurs dossiers, au format d'origine.
+
+## Compiler
+
+Il faut Rust 1.95 et [PDFium](https://github.com/bblanchon/pdfium-binaries/releases)
+(`pdfium-win-x64.tgz`, version `chromium/8218`).
+
+```powershell
+$env:LIASSE_PDFIUM_DIR = "C:\chemin\vers\pdfium\bin"
+cargo run --release
+cargo test --workspace
+cargo run --release -p liasse-core --example mesures
+```
+
+## Organisation
+
+- `crates/liasse-core` : documents, fichiers, rendu, index. Aucune interface.
+- `crates/liasse` : interface (egui). `command.rs` liste toutes les commandes ; le ruban,
+  les menus et les raccourcis en découlent.
+
+Principes : l'interface n'attend jamais un disque ni un rendu ; seul ce qui est visible
+est calculé ; un fichier est toujours écrit à côté puis renommé ; rien n'est supprimé
+avant que son remplaçant soit écrit.

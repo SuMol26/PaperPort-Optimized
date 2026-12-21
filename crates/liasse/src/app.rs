@@ -865,7 +865,8 @@ impl App {
             Scope::Subfolders => "Avec sous-dossiers",
             Scope::Everywhere => "Partout",
         };
-        egui::ComboBox::from_id_salt("portee").selected_text(scope(self.search.scope)).show_ui(ui, |ui| {
+        let choice = egui::ComboBox::from_id_salt("portee").selected_text(scope(self.search.scope));
+        let choice = choice.show_ui(ui, |ui| {
             for value in [Scope::Folder, Scope::Subfolders, Scope::Everywhere] {
                 ui.selectable_value(&mut self.search.scope, value, scope(value));
             }
@@ -875,6 +876,7 @@ impl App {
                 self.search.matching = if phrase { Matching::Phrase } else { Matching::Words };
             }
         });
+        choice.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Où chercher"));
     }
 
     fn ribbon(&mut self, ui: &mut Ui) {
@@ -954,8 +956,10 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.viewer.is_none() && self.settings.view == ViewMode::Thumbnails {
                     ui.spacing_mut().slider_width = 110.0;
-                    ui.add(egui::Slider::new(&mut self.settings.thumb_size, 90.0..=320.0).show_value(false))
-                        .on_hover_text("Taille des vignettes");
+                    let size = self.settings.thumb_size as f64;
+                    let slider = egui::Slider::new(&mut self.settings.thumb_size, 90.0..=320.0).show_value(false);
+                    let slider = ui.add(slider).on_hover_text("Taille des vignettes");
+                    slider.widget_info(|| egui::WidgetInfo::slider(true, size, "Taille des vignettes"));
                 }
                 if let Some(busy) = &self.busy {
                     ui.label(format!("{busy} en cours"));
