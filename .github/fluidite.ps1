@@ -99,24 +99,22 @@ $lines | Add-Content $env:GITHUB_STEP_SUMMARY
 Stop-Process $process
 
 Get-CimInstance Win32_Processor | ForEach-Object { Write-Host "PROCESSEUR $($_.Name), $($_.NumberOfLogicalProcessors) coeurs" }
+$data = "$PWD/essai/reglages-fluidite"
+New-Item -ItemType Directory -Force $data | Out-Null
+$env:LIASSE_DATA_DIR = $data
+@{ roots = @(@{ path = $docs; color = 0 }); theme = 'Light' } | ConvertTo-Json -Depth 4 |
+    Set-Content -Encoding utf8NoBOM "$data/reglages.json"
+# Sans carte graphique, la vitesse dépend du processeur attribué : on ne compare que des
+# mesures d'un même passage, et plusieurs tours.
 foreach ($tour in 1..3) {
-    foreach ($mode in 'avec', 'sans') {
-        $env:LIASSE_TRAMAGE = if ($mode -eq 'avec') { '1' } else { $null }
-        $data = "$PWD/essai/reglages-fluidite-$mode"
-        New-Item -ItemType Directory -Force $data | Out-Null
-        $env:LIASSE_DATA_DIR = $data
-        @{ roots = @(@{ path = $docs; color = 0 }); theme = 'Light' } | ConvertTo-Json -Depth 4 |
-            Set-Content -Encoding utf8NoBOM "$data/reglages.json"
-        $app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
-        $w = Wait-Window $app
-        [Fluidite]::Place($w)
-        Start-Sleep -Seconds $(if ($tour -eq 1) { 10 } else { 2 })
-        $app.Refresh(); $cpu = $app.TotalProcessorTime.TotalMilliseconds
-        $line = "| $mode, tour $tour | survol $([Fluidite]::Survol($w, 15))"
-        $app.Refresh(); $line += " | processeur $([int]($app.TotalProcessorTime.TotalMilliseconds - $cpu)) ms"
-        $line += " | fenêtre $([Fluidite]::Deplacement($w)) |"
-        Write-Host $line
-        [Fluidite]::Ferme($w)
-        if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
-    }
+    $app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
+    $w = Wait-Window $app
+    [Fluidite]::Place($w)
+    Start-Sleep -Seconds $(if ($tour -eq 1) { 10 } else { 2 })
+    $lines = @("| Survol d'un bouton, tour $tour | $([Fluidite]::Survol($w, 15)) |",
+        "| Retard de la fenêtre déplacée, tour $tour | $([Fluidite]::Deplacement($w)) |")
+    $lines | ForEach-Object { Write-Host $_ }
+    $lines | Add-Content $env:GITHUB_STEP_SUMMARY
+    [Fluidite]::Ferme($w)
+    if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
 }

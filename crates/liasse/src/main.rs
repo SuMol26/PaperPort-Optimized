@@ -33,8 +33,8 @@ fn start(renderer: eframe::Renderer) -> eframe::Result {
             .with_min_inner_size([760.0, 480.0])
             .with_icon(widgets::app_icon()),
         renderer,
-        // Invisible sur nos couleurs unies, et calculé pour chaque point de la fenêtre.
-        dithering: std::env::var_os("LIASSE_TRAMAGE").is_some(),
+        // Sans intérêt sur des couleurs unies.
+        dithering: false,
         #[cfg(windows)]
         wgpu_options: graphics(),
         ..Default::default()
