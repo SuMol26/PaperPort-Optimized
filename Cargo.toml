@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/liasse-core", "crates/liasse"]
+members = ["crates/liasse-core", "crates/liasse-paint", "crates/liasse"]
 
 [workspace.package]
 version = "0.2.0"
@@ -11,8 +11,10 @@ publish = false
 [workspace.dependencies]
 anyhow = "1"
 crossbeam-channel = "0.5"
+egui = { version = "0.38", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "gif", "tiff", "webp"] }
 liasse-core = { path = "crates/liasse-core" }
+liasse-paint = { path = "crates/liasse-paint" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

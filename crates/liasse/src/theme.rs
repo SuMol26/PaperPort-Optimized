@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{
-    self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke,
+use egui::{
+    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke,
     TextStyle, Theme, Visuals,
 };
 

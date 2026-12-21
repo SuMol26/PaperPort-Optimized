@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use eframe::egui::{
-    self, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Frame, Key, Margin, Painter,
+use egui::{
+    Align2, Color32, ColorImage, Context, CursorIcon, FontId, Frame, Key, Margin, Painter,
     Panel, Pos2, Rect, RichText, ScrollArea, Sense, Shape as Paint, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };

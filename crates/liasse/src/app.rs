@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use eframe::egui::{self, Align, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui};
+use egui::{Align, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui};
 use egui_phosphor::regular as ph;
 use liasse_core::annot;
 use liasse_core::engine::{Engine, Event, SearchQuery};
@@ -99,6 +99,8 @@ pub struct App {
     now: f64,
     /// Ce qui dessine la fenêtre, pour l'indiquer dans « À propos ».
     pub graphics: String,
+    /// Durées d'images entières, en millisecondes : « À propos » les demande à la fenêtre.
+    pub redraws: Option<Vec<f64>>,
 }
 
 impl App {
@@ -141,7 +143,8 @@ impl App {
             toasts: Vec::new(),
             indexing: 0,
             now: 0.0,
-            graphics: "OpenGL".into(),
+            graphics: "processeur".into(),
+            redraws: None,
         };
         app.apply_theme(ctx);
         ctx.set_zoom_factor(app.settings.interface_scale.clamp(SCALES[0], SCALES[SCALES.len() - 1]));
@@ -342,9 +345,10 @@ impl App {
                 self.toasts.retain(|t| t.error);
                 self.toast(format!("Taille de l'affichage : {:.0} %", self.settings.interface_scale * 100.0), false);
             }
-            About => self.dialog = {
-                Some(Dialog::About { graphics: self.graphics.clone(), start: None, frames: 0, average: None })
-            },
+            About => {
+                self.dialog = Some(Dialog::About);
+                self.redraws = Some(Vec::new());
+            }
             Open => self.open(targets[0].clone()),
             OpenExternal => self.open_external(&targets[0]),
             Reveal => {
@@ -1037,8 +1041,10 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+/// Appelé par la fenêtre, voir `window.rs`.
+impl App {
+    /// Avant chaque image : réponses des autres fils, raccourcis.
+    pub fn logic(&mut self, ctx: &Context) {
         self.now = ctx.input(|i| i.time);
         self.receive(ctx);
         self.flush_annotations();
@@ -1047,7 +1053,7 @@ impl eframe::App for App {
         self.update_search();
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    pub fn ui(&mut self, ui: &mut Ui) {
         self.thumbs.begin_frame();
         let ctx = ui.ctx().clone();
         let p = theme::palette(&ctx);
@@ -1078,8 +1084,8 @@ impl eframe::App for App {
         }
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Attend la fin de l'opération en cours, puis écrit les dernières annotations.
+    /// Attend la fin de l'opération en cours, puis écrit les dernières annotations.
+    pub fn on_exit(&mut self) {
         while self.busy.is_some() {
             match self.inbox.recv_timeout(std::time::Duration::from_secs(60)) {
                 Ok(Message::Done(..)) | Err(_) => self.busy = None,

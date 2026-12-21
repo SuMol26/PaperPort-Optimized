@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use eframe::egui::{
-    self, Align2, Color32, ColorImage, Context, CornerRadius, FontId, IconData, Painter, Rect,
+use egui::{
+    Align2, Color32, ColorImage, Context, CornerRadius, FontId, IconData, Painter, Rect,
     Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as ph;

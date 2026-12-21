@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use eframe::egui::{Color32, Key, KeyboardShortcut, Modifiers};
+use egui::{Color32, Key, KeyboardShortcut, Modifiers};
 use egui_phosphor::regular as ph;
 use serde::{Deserialize, Serialize};
 
