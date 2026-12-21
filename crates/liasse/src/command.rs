@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use eframe::egui::{Color32, Key, KeyboardShortcut, Modifiers};
+use egui::{Color32, Key, KeyboardShortcut, Modifiers};
 use egui_phosphor::regular as ph;
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +59,30 @@ pub enum Command {
     ToolNote,
     ToolStamp,
     DeleteAnnotation,
+    Quit,
+    View,
+    Arrange,
+    SortName,
+    SortSize,
+    SortKind,
+    SortDate,
+    FolderBack,
+    ManageFolders,
+    Explorer,
+    Copy,
+    Cut,
+    Paste,
+    SelectNone,
+    CopyTo,
+    MoveTo,
+    Rotate180,
+    FitHeight,
+    GoToPage,
+    FirstPage,
+    LastPage,
+    PageNumber,
+    PreviousItem,
+    NextItem,
 }
 
 pub struct Spec {
@@ -91,33 +115,33 @@ impl Command {
             Reveal => ("Emplacement", ph::FOLDER_SIMPLE, "Montrer le fichier dans l'Explorateur", None),
             Rename => ("Renommer", ph::TEXTBOX, "Renommer l'élément", Some((NONE, Key::F2))),
             Properties => ("Propriétés", ph::TAG, "Titre, auteur, sujet et mots-clés", Some((Modifiers::ALT, Key::Enter))),
-            Duplicate => ("Dupliquer", ph::COPY, "Faire une copie dans le même dossier", Some((CTRL, Key::D))),
-            Stack => ("Empiler", ph::STACK, "Réunir la sélection en un seul PDF", Some((CTRL, Key::E))),
-            Unstack => ("Séparer", ph::STACK_MINUS, "Faire un PDF de chaque page", Some((Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::E))),
+            Duplicate => ("Reproduire", ph::FILES, "Faire une copie dans le même dossier", Some((CTRL, Key::D))),
+            Stack => ("Combiner les objets", ph::STACK, "Réunir la sélection en un seul PDF", Some((CTRL, Key::E))),
+            Unstack => ("Défaire la pile", ph::STACK_MINUS, "Faire un PDF de chaque page", Some((Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::E))),
             ToPdf => ("Convertir en PDF", ph::FILE_PDF, "Créer un PDF à partir de l'image", None),
             Delete => ("Supprimer", ph::TRASH, "Mettre à la corbeille", Some((NONE, Key::Delete))),
-            SelectAll => ("Tout sélectionner", ph::SELECTION_ALL, "Sélectionner tous les éléments", Some((CTRL, Key::A))),
-            Back => ("Bureau", ph::ARROW_LEFT, "Revenir au bureau", None),
-            PreviousPage => ("Précédente", ph::CARET_UP, "Page précédente", Some((NONE, Key::PageUp))),
-            NextPage => ("Suivante", ph::CARET_DOWN, "Page suivante", Some((NONE, Key::PageDown))),
+            SelectAll => ("Sélectionner tout", ph::SELECTION_ALL, "Sélectionner tous les éléments", Some((CTRL, Key::A))),
+            Back => ("Afficher le bureau", ph::HOUSE, "Revenir au bureau", None),
+            PreviousPage => ("Page précédente", ph::CARET_UP, "Page précédente", Some((NONE, Key::PageUp))),
+            NextPage => ("Page suivante", ph::CARET_DOWN, "Page suivante", Some((NONE, Key::PageDown))),
             RotateLeft => ("Vers la gauche", ph::ARROW_ARC_LEFT, "Tourner de 90° vers la gauche", Some((CTRL, Key::L))),
             RotateRight => ("Vers la droite", ph::ARROW_ARC_RIGHT, "Tourner de 90° vers la droite", Some((CTRL, Key::R))),
-            MovePageUp => ("Monter", ph::ARROW_LINE_UP, "Placer la page avant la précédente", None),
-            MovePageDown => ("Descendre", ph::ARROW_LINE_DOWN, "Placer la page après la suivante", None),
+            MovePageUp => ("Monter la page", ph::ARROW_LINE_UP, "Placer la page avant la précédente", None),
+            MovePageDown => ("Descendre la page", ph::ARROW_LINE_DOWN, "Placer la page après la suivante", None),
             InsertPages => ("Insérer", ph::FILE_PLUS, "Insérer un PDF ou une image après la page affichée", None),
             ExtractPages => ("Extraire", ph::FILE_ARROW_UP, "Copier les pages choisies dans un nouveau PDF", None),
-            DeletePages => ("Supprimer", ph::FILE_MINUS, "Supprimer les pages choisies", None),
+            DeletePages => ("Supprimer la page", ph::FILE_MINUS, "Supprimer les pages choisies", None),
             CopyText => ("Copier le texte", ph::CLIPBOARD_TEXT, "Copier tout le texte de la page", Some((Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::C))),
             Find => ("Rechercher", ph::MAGNIFYING_GLASS, "Rechercher", Some((CTRL, Key::F))),
-            ZoomIn => ("Agrandir", ph::MAGNIFYING_GLASS_PLUS, "Agrandir", Some((CTRL, Key::Plus))),
-            ZoomOut => ("Réduire", ph::MAGNIFYING_GLASS_MINUS, "Réduire", Some((CTRL, Key::Minus))),
+            ZoomIn => ("Zoom avant", ph::MAGNIFYING_GLASS_PLUS, "Agrandir", Some((CTRL, Key::Plus))),
+            ZoomOut => ("Zoom arrière", ph::MAGNIFYING_GLASS_MINUS, "Réduire", Some((CTRL, Key::Minus))),
             FitWidth => ("Largeur", ph::ARROWS_HORIZONTAL, "Ajuster à la largeur", Some((CTRL, Key::Num2))),
-            FitPage => ("Page entière", ph::FRAME_CORNERS, "Afficher la page entière", Some((CTRL, Key::Num0))),
+            FitPage => ("Fenêtre", ph::FRAME_CORNERS, "Afficher la page entière", Some((CTRL, Key::Num0))),
             ActualSize => ("Taille réelle", ph::NUMBER_SQUARE_ONE, "Afficher à 100 %", Some((CTRL, Key::Num1))),
-            ToolHand => ("Main", ph::HAND, "Se déplacer ; déplacer une annotation", None),
+            ToolHand => ("Sélectionner", ph::HAND, "Se déplacer ; déplacer une annotation", None),
             ToolText => ("Copier une zone", ph::CURSOR_TEXT, "Copier le texte de la zone tracée", None),
-            ToolHighlight => ("Surligner", ph::HIGHLIGHTER, "Surligner une zone", None),
-            ToolPencil => ("Crayon", ph::PENCIL_SIMPLE, "Dessiner à main levée", None),
+            ToolHighlight => ("Surlignage", ph::HIGHLIGHTER, "Surligner une zone", None),
+            ToolPencil => ("Main levée", ph::PENCIL_SIMPLE, "Dessiner à main levée", None),
             ToolLine => ("Trait", ph::LINE_SEGMENT, "Tracer un trait", None),
             ToolArrow => ("Flèche", ph::ARROW_UP_RIGHT, "Tracer une flèche", None),
             ToolRectangle => ("Cadre", ph::RECTANGLE, "Tracer un cadre", None),
@@ -125,6 +149,31 @@ impl Command {
             ToolNote => ("Note", ph::NOTE, "Poser une note", None),
             ToolStamp => ("Tampon", ph::STAMP, "Poser un tampon", None),
             DeleteAnnotation => ("Effacer", ph::ERASER, "Supprimer l'annotation choisie", None),
+            Quit => ("Quitter", ph::POWER, "Fermer Liasse", None),
+            View => ("Affichage", ph::SQUARES_FOUR, "Changer de mode d'affichage", None),
+            Arrange => ("Ranger", ph::SORT_ASCENDING, "Choisir l'ordre des documents", None),
+            SortName => ("Par nom", ph::TEXT_AA, "Ranger par nom", None),
+            SortSize => ("Par taille", ph::HARD_DRIVE, "Ranger par taille", None),
+            SortKind => ("Par type", ph::FILE_TEXT, "Ranger par type", None),
+            SortDate => ("Par date", ph::CALENDAR, "Ranger par date de modification", None),
+            FolderBack => ("Précédent", ph::ARROW_LEFT, "Revenir au dossier précédent", Some((Modifiers::ALT, Key::ArrowLeft))),
+            ManageFolders => ("Gestionnaire de dossiers", ph::FOLDERS, "Ajouter, retirer ou ranger les dossiers affichés", None),
+            Explorer => ("Explorateur Windows", ph::FOLDER_SIMPLE, "Ouvrir ce dossier dans l'Explorateur", None),
+            // Ctrl+C, X et V arrivent d'une autre façon : voir `App::clipboard_keys`.
+            Copy => ("Copier", ph::COPY, "Copier, pour coller dans un autre dossier (Ctrl+C)", None),
+            Cut => ("Couper", ph::SCISSORS, "Déplacer, en collant dans un autre dossier (Ctrl+X)", None),
+            Paste => ("Coller", ph::CLIPBOARD, "Coller ici les documents copiés ou coupés (Ctrl+V)", None),
+            SelectNone => ("Désélectionner tout", ph::SELECTION, "Ne plus rien sélectionner", None),
+            CopyTo => ("Copier dans un dossier", ph::FOLDER_SIMPLE_PLUS, "Copier la sélection dans un dossier à choisir", None),
+            MoveTo => ("Déplacer vers un dossier", ph::FOLDER_NOTCH_OPEN, "Déplacer la sélection dans un dossier à choisir", None),
+            Rotate180 => ("Retourner", ph::ARROW_U_DOWN_LEFT, "Tourner de 180°", None),
+            FitHeight => ("Hauteur", ph::ARROWS_VERTICAL, "Ajuster à la hauteur", None),
+            GoToPage => ("Aller à la page", ph::BOOK_OPEN, "Choisir la page à afficher", None),
+            FirstPage => ("Première", ph::CARET_DOUBLE_UP, "Première page", None),
+            LastPage => ("Dernière", ph::CARET_DOUBLE_DOWN, "Dernière page", None),
+            PageNumber => ("Numéro…", ph::HASH, "Aller à une page par son numéro", Some((CTRL, Key::G))),
+            PreviousItem => ("Objet précédent", ph::SKIP_BACK, "Document précédent du bureau", None),
+            NextItem => ("Objet suivant", ph::SKIP_FORWARD, "Document suivant du bureau", None),
         };
         Spec { label, icon, hint, shortcut: shortcut.map(|(m, k)| KeyboardShortcut::new(m, k)) }
     }
@@ -133,11 +182,11 @@ impl Command {
     pub fn tint(self) -> Color32 {
         use Command::*;
         let [r, g, b] = match self {
-            NewFolder | AddRoot | Reveal | ToggleFolders | ToolHighlight | ToolNote => [0xFF, 0xC4, 0x3D],
-            Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
-            Import | InsertPages | NextPage | PreviousPage | Back | MovePageUp | MovePageDown => [0x4F, 0xB8, 0x6B],
+            NewFolder | AddRoot | Reveal | ToggleFolders | ManageFolders | Explorer | CopyTo | MoveTo | ToolHighlight | ToolNote => [0xFF, 0xC4, 0x3D],
+            Quit | Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
+            Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem => [0x4F, 0xB8, 0x6B],
             Stack | Unstack | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
-            Undo | RotateLeft | RotateRight | Refresh | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
+            Undo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
             Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
             _ => [0x6F, 0xAE, 0xF0],
         };
@@ -149,7 +198,7 @@ impl Command {
         use Command::*;
         matches!(
             self,
-            Undo | Refresh | RotateLeft | RotateRight | MovePageUp | MovePageDown | PreviousPage | NextPage | Back
+            Undo | Refresh | RotateLeft | RotateRight | Rotate180 | FolderBack | FitHeight | Arrange | FirstPage | LastPage | MovePageUp | MovePageDown | PreviousPage | NextPage
                 | FitWidth | ToolArrow | ToolLine
         )
     }
@@ -157,10 +206,12 @@ impl Command {
     /// Essayées dans cet ordre : les combinaisons les plus longues d'abord, sinon
     /// Ctrl+Maj+E déclencherait aussi Ctrl+E.
     pub fn with_shortcuts() -> impl Iterator<Item = (Command, KeyboardShortcut)> {
-        let mut all: Vec<_> = TABS
-            .iter()
-            .flat_map(|t| t.groups)
-            .flat_map(|g| g.iter())
+        let buttons = DESKTOP_TABS.iter().chain(VIEWER_TABS).flat_map(|t| t.groups).flat_map(|g| g.iter());
+        let mut all: Vec<_> = buttons
+            .flat_map(|entry| match entry {
+                Entry::One(command) => std::slice::from_ref(command),
+                Entry::Menu(_, commands) => commands,
+            })
             .filter_map(|&c| Some((c, c.spec().shortcut?)))
             .collect();
         all.sort_by_key(|(_, s)| !s.modifiers.shift);
@@ -171,64 +222,139 @@ impl Command {
     }
 }
 
+/// Les onglets de PaperPort 14 : cinq au bureau, cinq autres devant un document ouvert.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
     Desktop,
+    Edit,
     Item,
+    Tools,
+    Help,
     Page,
+    PageEdit,
+    PageView,
     Annotation,
+    PageHelp,
+}
+
+/// Un bouton, ou un bouton qui déroule plusieurs commandes.
+pub enum Entry {
+    One(Command),
+    Menu(Command, &'static [Command]),
 }
 
 pub struct TabSpec {
     pub tab: Tab,
     pub name: &'static str,
     /// Les groupes sont séparés par un trait.
-    pub groups: &'static [&'static [Command]],
+    pub groups: &'static [&'static [Entry]],
 }
 
-pub const TABS: &[TabSpec] = {
+/// Menu du bouton rond de PaperPort, en haut à gauche.
+pub const MAIN_MENU: &[&[Command]] = {
     use Command::*;
+    &[&[NewFolder, Open, Import], &[Enlarge, ToggleTheme, About], &[Quit]]
+};
+
+pub const ARRANGE: &[Command] =
+    &[Command::SortName, Command::SortSize, Command::SortKind, Command::SortDate];
+
+/// Mêmes onglets et même ordre que dans PaperPort 14, pour s'y retrouver sans rien
+/// réapprendre. Une option encore absente laisse les autres dans le même ordre.
+pub const DESKTOP_TABS: &[TabSpec] = {
+    use Command::*;
+    use Entry::*;
     &[
         TabSpec {
             tab: Tab::Desktop,
             name: "Bureau",
             groups: &[
-                &[Import, NewFolder, AddRoot],
-                &[Open, Stack, Unstack, Delete],
-                &[ViewThumbnails, ViewDetails, ToggleFolders, Enlarge, ToggleTheme],
-                &[Undo, Refresh, SelectAll, About],
+                // La place de « Numériser maintenant » : faire entrer des documents.
+                &[One(Import)],
+                &[One(ToggleFolders), One(Find), One(Properties)],
+                &[Menu(View, &[ViewThumbnails, ViewDetails]), Menu(Arrange, ARRANGE)],
+                &[One(FolderBack), One(Refresh)],
+                &[One(Open), One(OpenExternal)],
+                &[One(Enlarge), One(ToggleTheme)],
+            ],
+        },
+        TabSpec {
+            tab: Tab::Edit,
+            name: "Édition",
+            groups: &[
+                &[One(Paste), One(Cut), One(Copy), One(Delete)],
+                &[One(Undo)],
+                &[One(SelectAll), One(SelectNone)],
             ],
         },
         TabSpec {
             tab: Tab::Item,
-            name: "Élément",
+            name: "Objet",
             groups: &[
-                &[Open, OpenExternal, Reveal],
-                &[Stack, Unstack, ToPdf],
-                &[Rename, Properties, Duplicate, Delete],
+                &[One(Rename)],
+                &[One(CopyTo), One(MoveTo), One(Duplicate)],
+                &[One(Stack), One(Unstack)],
+                &[One(RotateLeft), One(RotateRight), One(Rotate180), One(ToPdf)],
             ],
         },
+        TabSpec {
+            tab: Tab::Tools,
+            name: "Outils",
+            groups: &[&[One(ManageFolders), One(NewFolder)], &[One(Explorer), One(Reveal)]],
+        },
+        TabSpec { tab: Tab::Help, name: "Aide", groups: &[&[One(About)]] },
+    ]
+};
+
+/// Onglets de la fenêtre d'image de PaperPort 14.
+pub const VIEWER_TABS: &[TabSpec] = {
+    use Command::*;
+    use Entry::*;
+    &[
         TabSpec {
             tab: Tab::Page,
             name: "Page",
             groups: &[
-                &[Back, PreviousPage, NextPage, Find],
-                &[ZoomOut, ZoomIn, FitWidth, FitPage, ActualSize],
-                &[RotateLeft, RotateRight],
-                &[MovePageUp, MovePageDown, InsertPages, ExtractPages, DeletePages, CopyText],
+                &[One(RotateLeft), One(RotateRight), One(Rotate180)],
+                &[One(MovePageUp), One(MovePageDown), One(InsertPages), One(ExtractPages), One(DeletePages)],
+            ],
+        },
+        TabSpec {
+            tab: Tab::PageEdit,
+            name: "Édition",
+            groups: &[&[One(Undo)], &[One(CopyText), One(ToolText)], &[One(Find)]],
+        },
+        TabSpec {
+            tab: Tab::PageView,
+            name: "Affichage",
+            groups: &[
+                &[One(Back)],
+                &[One(ZoomIn), One(ZoomOut), One(FitWidth), One(FitHeight), One(FitPage), One(ActualSize)],
+                &[One(PreviousPage), One(NextPage), Menu(GoToPage, &[FirstPage, NextPage, PreviousPage, LastPage, PageNumber])],
+                &[One(PreviousItem), One(NextItem)],
+                &[One(Enlarge)],
             ],
         },
         TabSpec {
             tab: Tab::Annotation,
             name: "Annotation",
             groups: &[
-                &[ToolHand, ToolText],
-                &[ToolHighlight, ToolPencil, ToolLine, ToolArrow, ToolRectangle],
-                &[ToolTextBox, ToolNote, ToolStamp],
-                &[DeleteAnnotation],
+                &[One(ToolHand)],
+                &[
+                    One(ToolNote),
+                    One(ToolTextBox),
+                    One(ToolHighlight),
+                    One(ToolPencil),
+                    One(ToolLine),
+                    One(ToolArrow),
+                    One(ToolRectangle),
+                    One(ToolStamp),
+                ],
+                &[One(DeleteAnnotation)],
             ],
         },
+        TabSpec { tab: Tab::PageHelp, name: "Aide", groups: &[&[One(About)]] },
     ]
 };
 

@@ -10,22 +10,20 @@ anyhow.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 crossbeam-channel.workspace = true
 dirs = "6"
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "x11"] }
+egui = { workspace = true, features = ["default_fonts"] }
 egui-phosphor = { version = "0.15", features = ["fill"] }
+egui-winit = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "links", "x11"] }
 image.workspace = true
 liasse-core.workspace = true
+liasse-paint.workspace = true
 open = "5"
 rfd = "0.18"
 serde.workspace = true
 serde_json.workspace = true
-
-# Direct3D 12 existe sur tout Windows 10 ou 11, même sans pilote graphique (rendu WARP).
-# OpenGL reste compilé, en secours.
-[target.'cfg(windows)'.dependencies]
-eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
-wgpu = { version = "30", default-features = false, features = ["dx12"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11"] }
 
 [dev-dependencies]
-egui_kittest = { version = "0.38", features = ["eframe"] }
+egui_kittest = "0.38"
 lopdf = { version = "0.48", default-features = false }
 tempfile = "3"

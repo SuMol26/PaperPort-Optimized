@@ -58,6 +58,9 @@ pub struct Settings {
     pub stamp: String,
 }
 
+/// Accès rapide de PaperPort, dans le même ordre.
+const QUICK: [Command; 3] = [Command::Import, Command::ManageFolders, Command::Undo];
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -69,7 +72,7 @@ impl Default for Settings {
             thumb_size: 168.0,
             show_folders: true,
             interface_scale: 1.0,
-            quick: vec![Command::Import, Command::Undo],
+            quick: QUICK.to_vec(),
             annotation_color: [0xFF, 0xD5, 0x3D],
             line_width: 2.0,
             text_size: 12.0,
@@ -84,11 +87,16 @@ impl Settings {
         let Ok(text) = std::fs::read_to_string(&file) else {
             return Self::default();
         };
-        serde_json::from_str(&text).unwrap_or_else(|_| {
+        let mut settings: Self = serde_json::from_str(&text).unwrap_or_else(|_| {
             // Fichier d'une autre version ou abîmé : on le garde de côté plutôt que de l'écraser.
             let _ = std::fs::rename(&file, data.join("reglages.ancien.json"));
             Self::default()
-        })
+        });
+        if settings.quick == [Command::Import, Command::Undo] {
+            // Le choix d'origine des versions 0.1 et 0.2.
+            settings.quick = QUICK.to_vec();
+        }
+        settings
     }
 
     pub fn save(&self, data: &Path) -> anyhow::Result<()> {

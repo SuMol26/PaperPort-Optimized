@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use eframe::egui::{self, Align, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui};
+use egui::{Align, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui};
 use egui_phosphor::regular as ph;
 use liasse_core::annot;
 use liasse_core::engine::{Engine, Event, SearchQuery};
@@ -15,14 +15,14 @@ use liasse_core::index::{Hit, Matching};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
 use liasse_core::pages::{self, Info};
 
-use crate::command::{Command, TABS, Tab};
+use crate::command::{Command, DESKTOP_TABS, Entry, MAIN_MENU, Tab, TabSpec, VIEWER_TABS};
 use crate::desktop::Desktop;
 use crate::dialog::{Dialog, TextTarget};
 use crate::scan::{Listing, Request, Scanner};
-use crate::settings::{Root, Settings, ThemeChoice, ViewMode};
+use crate::settings::{Root, Settings, SortBy, ThemeChoice, ViewMode};
 use crate::theme;
 use crate::viewer::{Tool, Viewer, Zoom};
-use crate::widgets::{ThumbStore, quick_button, ribbon_button};
+use crate::widgets::{ThumbStore, main_menu_button, menu_choice, menu_item, quick_button, ribbon_button, ribbon_menu};
 
 /// Tailles proposées pour toute l'interface.
 const SCALES: [f32; 4] = [1.0, 1.15, 1.3, 1.5];
@@ -49,6 +49,14 @@ enum Picked {
     Import(PathBuf, Vec<PathBuf>),
     Root(PathBuf),
     Insert(PathBuf, usize, PathBuf),
+    CopyTo(Vec<PathBuf>, PathBuf),
+    MoveTo(Vec<PathBuf>, PathBuf),
+}
+
+/// Documents copiés ou coupés, à coller dans un autre dossier.
+struct Clipboard {
+    paths: Vec<PathBuf>,
+    cut: bool,
 }
 
 struct Toast {
@@ -95,10 +103,13 @@ pub struct App {
     inbox: Receiver<Message>,
     outbox: Sender<Message>,
     toasts: Vec<Toast>,
+    clipboard: Option<Clipboard>,
     indexing: usize,
     now: f64,
     /// Ce qui dessine la fenêtre, pour l'indiquer dans « À propos ».
     pub graphics: String,
+    /// Durées d'images entières, en millisecondes : « À propos » les demande à la fenêtre.
+    pub redraws: Option<Vec<f64>>,
 }
 
 impl App {
@@ -139,9 +150,11 @@ impl App {
             inbox,
             outbox,
             toasts: Vec::new(),
+            clipboard: None,
             indexing: 0,
             now: 0.0,
-            graphics: "OpenGL".into(),
+            graphics: "processeur".into(),
+            redraws: None,
         };
         app.apply_theme(ctx);
         ctx.set_zoom_factor(app.settings.interface_scale.clamp(SCALES[0], SCALES[SCALES.len() - 1]));
@@ -246,8 +259,18 @@ impl App {
         let pages = viewer.map_or(0, Viewer::page_count);
         match command {
             Import | NewFolder => self.desktop.folder.is_some() && self.viewer.is_none(),
-            AddRoot | Refresh | ToggleFolders | ToggleTheme | Enlarge | About => true,
-            ViewThumbnails | ViewDetails => self.viewer.is_none(),
+            AddRoot | Refresh | ToggleFolders | ToggleTheme | Enlarge | About | Quit | ManageFolders => true,
+            ViewThumbnails | ViewDetails | View | Arrange | SortName | SortSize | SortKind | SortDate => {
+                self.viewer.is_none()
+            }
+            FolderBack => self.viewer.is_none() && self.desktop.can_go_back(),
+            Explorer => self.desktop.folder.is_some(),
+            Copy | Cut | CopyTo | MoveTo => self.viewer.is_none() && !targets.is_empty(),
+            Paste => self.viewer.is_none() && self.clipboard.is_some() && self.desktop.folder.is_some(),
+            SelectNone => self.viewer.is_none() && !targets.is_empty(),
+            PreviousItem | NextItem => {
+                self.viewer.as_ref().is_some_and(|v| self.desktop.neighbour(&v.path, command == NextItem).is_some())
+            }
             Undo => self.undo_label.is_some() && self.busy.is_none(),
             SelectAll => self.viewer.is_none(),
             Find => true,
@@ -259,9 +282,10 @@ impl App {
             Stack => targets.len() > 1 && kinds.iter().all(|k| k.viewable()),
             Unstack => settled && one_pdf,
             ToPdf => !kinds.is_empty() && kinds.iter().all(|&k| k == Kind::Image),
-            RotateLeft | RotateRight => (settled && editable) || (self.viewer.is_none() && one_pdf),
+            RotateLeft | RotateRight | Rotate180 => (settled && editable) || (self.viewer.is_none() && one_pdf),
             Back => self.viewer.is_some(),
-            PreviousPage | NextPage | ZoomIn | ZoomOut | FitWidth | FitPage | ActualSize => viewer.is_some(),
+            PreviousPage | NextPage | ZoomIn | ZoomOut | FitWidth | FitHeight | FitPage | ActualSize | GoToPage
+            | FirstPage | LastPage | PageNumber => viewer.is_some(),
             MovePageUp | MovePageDown | DeletePages => settled && editable && pages > 1,
             InsertPages | ExtractPages => settled && editable,
             CopyText => editable,
@@ -277,6 +301,10 @@ impl App {
             Command::ViewThumbnails => self.settings.view == ViewMode::Thumbnails,
             Command::ViewDetails => self.settings.view == ViewMode::Details,
             Command::ToggleFolders => self.settings.show_folders,
+            Command::SortName => self.settings.sort == SortBy::Name,
+            Command::SortSize => self.settings.sort == SortBy::Size,
+            Command::SortKind => self.settings.sort == SortBy::Kind,
+            Command::SortDate => self.settings.sort == SortBy::Date,
             _ => self
                 .viewer
                 .as_ref()
@@ -325,6 +353,66 @@ impl App {
                 });
             }
             Refresh => self.refresh(),
+            Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            SortName => self.settings.sort = SortBy::Name,
+            SortSize => self.settings.sort = SortBy::Size,
+            SortKind => self.settings.sort = SortBy::Kind,
+            SortDate => self.settings.sort = SortBy::Date,
+            FolderBack => {
+                if let Some(folder) = self.desktop.go_back() {
+                    self.go_to(folder);
+                }
+            }
+            ManageFolders => self.dialog = Some(Dialog::Folders),
+            Explorer => {
+                if let Some(folder) = self.desktop.folder.clone() {
+                    self.open_external(&folder);
+                }
+            }
+            Copy | Cut => {
+                // Le texte permet aussi à Windows de signaler Ctrl+V ici.
+                ctx.copy_text(paths_text(&targets));
+                self.toast(
+                    if command == Copy { "Copié. Ouvrez un dossier, puis « Coller »." } else { "Coupé. Ouvrez un dossier, puis « Coller »." },
+                    false,
+                );
+                self.clipboard = Some(Clipboard { paths: targets, cut: command == Cut });
+            }
+            Paste => {
+                let Some(folder) = self.desktop.folder.clone() else { return };
+                match self.clipboard.take() {
+                    Some(Clipboard { paths, cut: true }) => self.move_items(paths, folder),
+                    Some(copied) => {
+                        self.import(copied.paths.clone(), folder);
+                        self.clipboard = Some(copied);
+                    }
+                    None => {}
+                }
+            }
+            SelectNone => self.desktop.select_none(),
+            CopyTo | MoveTo => {
+                let start = self.desktop.folder.clone().unwrap_or_default();
+                self.pick(move || {
+                    let copy = command == CopyTo;
+                    let title = if copy { "Copier dans un dossier" } else { "Déplacer vers un dossier" };
+                    let folder = rfd::FileDialog::new().set_title(title).set_directory(start).pick_folder()?;
+                    Some(if copy { Picked::CopyTo(targets, folder) } else { Picked::MoveTo(targets, folder) })
+                });
+            }
+            PageNumber => self.dialog = Some(Dialog::PageNumber { number: String::new() }),
+            PreviousItem | NextItem => {
+                let path = self.desktop.neighbour(&targets[0], command == NextItem);
+                let tab = self.tab;
+                self.close_viewer();
+                match path {
+                    // Des annotations finissent de s'écrire : on reste sur ce document.
+                    Some(path) if self.viewer.is_none() => {
+                        self.open(path);
+                        self.tab = tab;
+                    }
+                    _ => {}
+                }
+            }
             ViewThumbnails => self.settings.view = ViewMode::Thumbnails,
             ViewDetails => self.settings.view = ViewMode::Details,
             ToggleFolders => self.settings.show_folders ^= true,
@@ -342,9 +430,10 @@ impl App {
                 self.toasts.retain(|t| t.error);
                 self.toast(format!("Taille de l'affichage : {:.0} %", self.settings.interface_scale * 100.0), false);
             }
-            About => self.dialog = {
-                Some(Dialog::About { graphics: self.graphics.clone(), start: None, frames: 0, average: None })
-            },
+            About => {
+                self.dialog = Some(Dialog::About);
+                self.redraws = Some(Vec::new());
+            }
             Open => self.open(targets[0].clone()),
             OpenExternal => self.open_external(&targets[0]),
             Reveal => {
@@ -415,8 +504,12 @@ impl App {
                 let select = history.change("Convertir en PDF", Change { create, ..Default::default() })?;
                 Ok(Done { select, message: Some("PDF créé à côté de l'image.".into()), ..Default::default() })
             }),
-            RotateLeft | RotateRight => {
-                let degrees = if command == RotateLeft { -90 } else { 90 };
+            RotateLeft | RotateRight | Rotate180 => {
+                let degrees = match command {
+                    RotateLeft => -90,
+                    RotateRight => 90,
+                    _ => 180,
+                };
                 let chosen = self.viewer.as_ref().map(Viewer::chosen_pages);
                 self.edit_pages(targets[0].clone(), "Tourner", move |path| {
                     let pages = match chosen {
@@ -485,7 +578,10 @@ impl App {
                         NextPage => viewer.go_to_page(viewer.current + 1),
                         ZoomIn => viewer.zoom_by(1.25),
                         ZoomOut => viewer.zoom_by(0.8),
+                        FirstPage => viewer.go_to_page(0),
+                        LastPage => viewer.go_to_page(viewer.page_count().saturating_sub(1)),
                         FitWidth => viewer.zoom = Zoom::Width,
+                        FitHeight => viewer.zoom = Zoom::Height,
                         FitPage => viewer.zoom = Zoom::Page,
                         ActualSize => viewer.zoom = Zoom::Factor(1.0),
                         _ => {}
@@ -734,6 +830,8 @@ impl App {
             match message {
                 Message::Done(result, undo) => self.finish(result, undo),
                 Message::Picked(Picked::Import(folder, files)) => self.import(files, folder),
+                Message::Picked(Picked::CopyTo(files, folder)) => self.import(files, folder),
+                Message::Picked(Picked::MoveTo(files, folder)) => self.move_items(files, folder),
                 Message::Picked(Picked::Root(path)) => self.add_root(path),
                 Message::Picked(Picked::Insert(path, at, file)) => {
                     self.edit_pages(path, "Insérer des pages", move |path| pages::insert_file(path, &file, at));
@@ -778,7 +876,10 @@ impl App {
                     self.engine.open(viewer.path.clone(), stamp, None);
                 }
                 Ok(_) => {}
-                Err(_) => self.viewer = None,
+                Err(_) => {
+                    self.viewer = None;
+                    self.tab = Tab::Desktop;
+                }
             }
             if self.viewer.as_ref().is_some_and(|v| v.closing && v.edits.is_empty()) {
                 self.close_viewer();
@@ -833,9 +934,49 @@ impl App {
         }
     }
 
+    /// Ctrl+C, X et V : egui les annonce comme des évènements, pas comme des touches.
+    fn clipboard_keys(&mut self, ctx: &Context) {
+        if self.dialog.is_some() || self.viewer.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let command = ctx.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                egui::Event::Copy => Some(Command::Copy),
+                egui::Event::Cut => Some(Command::Cut),
+                // Un autre texte copié depuis : ce Ctrl+V n'est pas pour nos documents.
+                egui::Event::Paste(text) => {
+                    self.clipboard.as_ref().filter(|c| paths_text(&c.paths) == *text).map(|_| Command::Paste)
+                }
+                _ => None,
+            })
+        });
+        if let Some(command) = command {
+            self.execute(ctx, command);
+        }
+    }
+
+    fn tabs(&self) -> &'static [TabSpec] {
+        if self.viewer.is_some() { VIEWER_TABS } else { DESKTOP_TABS }
+    }
+
     fn header(&mut self, ui: &mut Ui) {
         let mut run = None;
         ui.horizontal(|ui| {
+            main_menu_button(ui, |ui| {
+                for (i, group) in MAIN_MENU.iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    for &command in *group {
+                        if menu_item(ui, command, self.enabled(command)) {
+                            run = Some(command);
+                        }
+                    }
+                }
+            });
+            if self.viewer.is_some() && quick_button(ui, Command::Back, true).clicked() {
+                run = Some(Command::Back);
+            }
             for &command in &self.settings.quick {
                 let mut response = quick_button(ui, command, self.enabled(command));
                 if command == Command::Undo
@@ -848,7 +989,7 @@ impl App {
                 }
             }
             ui.separator();
-            for spec in TABS {
+            for spec in self.tabs() {
                 let text = RichText::new(spec.name).size(16.0);
                 if ui.selectable_label(self.tab == spec.tab, text).clicked() {
                     self.tab = spec.tab;
@@ -903,7 +1044,8 @@ impl App {
     }
 
     fn ribbon(&mut self, ui: &mut Ui) {
-        let Some(spec) = TABS.iter().find(|t| t.tab == self.tab) else { return };
+        let tabs = self.tabs();
+        let spec = tabs.iter().find(|t| t.tab == self.tab).unwrap_or(&tabs[0]);
         let mut run = None;
         egui::ScrollArea::horizontal().id_salt("ruban").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -914,7 +1056,21 @@ impl App {
                         ui.separator();
                         ui.add_space(4.0);
                     }
-                    for &command in *group {
+                    for entry in *group {
+                        let command = match entry {
+                            Entry::One(command) => *command,
+                            Entry::Menu(command, choices) => {
+                                ribbon_menu(ui, *command, self.enabled(*command), |ui| {
+                                    for &choice in *choices {
+                                        let active = self.active(choice);
+                                        if menu_choice(ui, choice, self.enabled(choice), active) {
+                                            run = Some(choice);
+                                        }
+                                    }
+                                });
+                                continue;
+                            }
+                        };
                         let response = ribbon_button(ui, command, self.enabled(command), self.active(command));
                         if response.clicked() {
                             run = Some(command);
@@ -1037,17 +1193,20 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+/// Appelé par la fenêtre, voir `window.rs`.
+impl App {
+    /// Avant chaque image : réponses des autres fils, raccourcis.
+    pub fn logic(&mut self, ctx: &Context) {
         self.now = ctx.input(|i| i.time);
         self.receive(ctx);
         self.flush_annotations();
         self.shortcuts(ctx);
+        self.clipboard_keys(ctx);
         self.dropped_files(ctx);
         self.update_search();
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    pub fn ui(&mut self, ui: &mut Ui) {
         self.thumbs.begin_frame();
         let ctx = ui.ctx().clone();
         let p = theme::palette(&ctx);
@@ -1078,8 +1237,8 @@ impl eframe::App for App {
         }
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Attend la fin de l'opération en cours, puis écrit les dernières annotations.
+    /// Attend la fin de l'opération en cours, puis écrit les dernières annotations.
+    pub fn on_exit(&mut self) {
         while self.busy.is_some() {
             match self.inbox.recv_timeout(std::time::Duration::from_secs(60)) {
                 Ok(Message::Done(..)) | Err(_) => self.busy = None,
@@ -1097,6 +1256,10 @@ impl eframe::App for App {
             }
         }
     }
+}
+
+fn paths_text(paths: &[PathBuf]) -> String {
+    paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")
 }
 
 /// Les sauvegardes d'une session interrompue restent une semaine.

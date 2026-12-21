@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use eframe::egui::{
-    self, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Frame, Key, Margin, Painter,
+use egui::{
+    Align2, Color32, ColorImage, Context, CursorIcon, FontId, Frame, Key, Margin, Painter,
     Panel, Pos2, Rect, RichText, ScrollArea, Sense, Shape as Paint, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
@@ -56,6 +56,7 @@ impl Tool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zoom {
     Width,
+    Height,
     Page,
     /// 1.0 : taille réelle sur un écran à 96 points par pouce.
     Factor(f32),
@@ -517,6 +518,7 @@ impl Viewer {
         }
         let scale = match self.zoom {
             Zoom::Width => (view.x - 2.0 * MARGIN - 10.0) / widest,
+            Zoom::Height => (view.y - 2.0 * GAP) / sizes[self.current].y,
             Zoom::Page => {
                 let s = sizes[self.current];
                 ((view.x - 2.0 * MARGIN) / s.x).min((view.y - 2.0 * GAP) / s.y)

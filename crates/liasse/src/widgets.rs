@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use eframe::egui::{
-    self, Align2, Color32, ColorImage, Context, CornerRadius, FontId, IconData, Painter, Rect,
+use egui::{
+    Align2, Color32, ColorImage, Context, CornerRadius, FontId, IconData, Painter, Rect,
     Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as ph;
@@ -154,6 +154,28 @@ fn two_lines(label: &str) -> String {
     }
 }
 
+/// Bouton du ruban qui déroule un menu, signalé par une petite flèche.
+pub fn ribbon_menu(ui: &mut Ui, command: Command, enabled: bool, content: impl FnOnce(&mut Ui)) {
+    let response = ribbon_button(ui, command, enabled, false);
+    let p = theme::palette(ui.ctx());
+    let color = if enabled { p.text } else { p.muted.gamma_multiply(0.75) };
+    let at = response.rect.right_top() + vec2(-9.0, 25.0);
+    ui.painter().text(at, Align2::CENTER_CENTER, ph::CARET_DOWN, FontId::proportional(12.0), color);
+    egui::Popup::menu(&response).show(content);
+}
+
+/// Bouton en haut à gauche, à la place du bouton rond de PaperPort.
+pub fn main_menu_button(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    let p = theme::palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(vec2(44.0, 34.0), Sense::click());
+    let fill = if response.hovered() { p.accent.lerp_to_gamma(p.text, 0.25) } else { p.accent };
+    ui.painter().rect_filled(rect, 6.0, fill);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, ph::LIST, FontId::proportional(25.0), p.panel);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Menu principal"));
+    let response = response.on_hover_text("Menu principal");
+    egui::Popup::menu(&response).show(content);
+}
+
 /// Bouton du ruban : une grande icône au-dessus de son nom.
 pub fn ribbon_button(ui: &mut Ui, command: Command, enabled: bool, active: bool) -> egui::Response {
     let p = theme::palette(ui.ctx());
@@ -197,14 +219,19 @@ pub fn paint_rank(painter: &Painter, center: egui::Pos2, radius: f32, rank: usiz
 }
 
 pub fn shortcut_text(ctx: &Context, shortcut: &egui::KeyboardShortcut) -> String {
-    ctx.format_shortcut(shortcut).replace("Shift", "Maj").replace("Delete", "Suppr")
+    ctx.format_shortcut(shortcut).replace("Shift", "Maj").replace("Delete", "Suppr").replace("Left", "Gauche")
 }
 
 /// Commande dans un menu contextuel.
 pub fn menu_item(ui: &mut Ui, command: Command, enabled: bool) -> bool {
+    menu_choice(ui, command, enabled, false)
+}
+
+/// Commande dans un menu, marquée quand c'est le choix en cours.
+pub fn menu_choice(ui: &mut Ui, command: Command, enabled: bool, active: bool) -> bool {
     let spec = command.spec();
     let icon = egui::RichText::new(spec.icon).size(20.0);
-    let mut button = egui::Button::new((icon, spec.label)).frame_when_inactive(false);
+    let mut button = egui::Button::new((icon, spec.label)).selected(active).frame_when_inactive(active);
     if let Some(shortcut) = spec.shortcut {
         button = button.shortcut_text(shortcut_text(ui.ctx(), &shortcut));
     }
