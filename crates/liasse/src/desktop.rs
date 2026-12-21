@@ -1,0 +1,658 @@
+//! Bureau : arbre des dossiers, vignettes, liste détaillée, résultats de recherche.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{
+    self, Align2, Color32, FontId, Frame, Key, Margin, Panel, Rect, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, Ui, pos2, vec2,
+};
+use egui_phosphor::regular as ph;
+use liasse_core::engine::ThumbKey;
+use liasse_core::index::Hit;
+use liasse_core::library::{Item, Kind, Stamp, name_of, sort_key};
+
+use crate::app::{App, Scope};
+use crate::command::Command;
+use crate::scan::{Listing, Request};
+use crate::settings::{Settings, SortBy, ViewMode, paperport_folder};
+use crate::theme;
+use crate::widgets::{date, file_size, menu_item, paint_document, rounded};
+
+/// Éléments en cours de glissement.
+pub struct Dragged(pub Vec<PathBuf>);
+
+#[derive(Default)]
+pub struct Desktop {
+    pub folder: Option<PathBuf>,
+    items: Vec<Item>,
+    error: Option<String>,
+    loaded: bool,
+    selected: HashSet<PathBuf>,
+    anchor: Option<PathBuf>,
+    pending: Vec<PathBuf>,
+    expanded: HashSet<PathBuf>,
+    scroll_to: Option<usize>,
+    columns: usize,
+    sorted: Option<(SortBy, bool)>,
+}
+
+impl Desktop {
+    pub fn go_to(&mut self, folder: PathBuf) {
+        if self.folder.as_ref() != Some(&folder) {
+            self.items.clear();
+            self.selected.clear();
+            self.anchor = None;
+            self.loaded = false;
+            self.error = None;
+        }
+        self.folder = Some(folder);
+    }
+
+    pub fn set_items(&mut self, listing: &Listing, settings: &Settings) {
+        self.loaded = true;
+        match &listing.items {
+            Ok(items) => {
+                self.items = items.clone();
+                self.error = None;
+            }
+            Err(e) => {
+                self.items.clear();
+                self.error = Some(e.clone());
+            }
+        }
+        self.sort(settings);
+        let present: HashSet<_> = self.items.iter().map(|i| i.path.clone()).collect();
+        self.selected.retain(|p| present.contains(p));
+        if self.pending.iter().any(|p| present.contains(p)) {
+            self.selected = self.pending.drain(..).filter(|p| present.contains(p)).collect();
+            self.scroll_to = self.items.iter().position(|i| self.selected.contains(&i.path));
+            self.anchor = self.scroll_to.map(|i| self.items[i].path.clone());
+        }
+    }
+
+    fn sort(&mut self, settings: &Settings) {
+        self.sorted = Some((settings.sort, settings.descending));
+        self.items.sort_by_cached_key(|i| sort_key(&i.name));
+        match settings.sort {
+            SortBy::Name => {}
+            SortBy::Date => self.items.sort_by_key(|i| i.stamp.mtime),
+            SortBy::Size => self.items.sort_by_key(|i| i.stamp.size),
+            SortBy::Kind => self.items.sort_by_key(|i| (i.kind, i.path.extension().map(|e| e.to_ascii_lowercase()))),
+        }
+        if settings.descending {
+            self.items.reverse();
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected = self.items.iter().map(|i| i.path.clone()).collect();
+    }
+
+    pub fn select_only(&mut self, path: PathBuf) {
+        self.anchor = Some(path.clone());
+        self.selected = HashSet::from([path]);
+    }
+
+    /// Sélectionne ces éléments dès qu'ils apparaîtront dans le dossier.
+    pub fn select_later(&mut self, paths: Vec<PathBuf>) {
+        self.pending = paths;
+    }
+
+    pub fn selected_in_order(&self) -> Vec<PathBuf> {
+        if self.selected.len() == 1 {
+            // Peut venir d'un résultat de recherche, hors du dossier affiché.
+            return self.selected.iter().cloned().collect();
+        }
+        self.items.iter().filter(|i| self.selected.contains(&i.path)).map(|i| i.path.clone()).collect()
+    }
+
+    pub fn status(&self) -> String {
+        let count = |n: usize| format!("{n} élément{}", if n > 1 { "s" } else { "" });
+        let mut text = count(self.items.len());
+        let size: u64 =
+            self.items.iter().filter(|i| self.selected.contains(&i.path)).map(|i| i.stamp.size).sum();
+        if !self.selected.is_empty() && size > 0 {
+            text += &format!("   {} choisi{} ({})", self.selected.len(),
+                if self.selected.len() > 1 { "s" } else { "" }, file_size(size));
+        }
+        text
+    }
+
+    fn click(&mut self, index: usize, modifiers: egui::Modifiers) {
+        let path = self.items[index].path.clone();
+        if modifiers.shift {
+            let from = self
+                .anchor
+                .as_ref()
+                .and_then(|a| self.items.iter().position(|i| i.path == *a))
+                .unwrap_or(index);
+            let range = from.min(index)..=from.max(index);
+            if !modifiers.command {
+                self.selected.clear();
+            }
+            self.selected.extend(self.items[range].iter().map(|i| i.path.clone()));
+        } else if modifiers.command {
+            if !self.selected.remove(&path) {
+                self.selected.insert(path.clone());
+            }
+            self.anchor = Some(path);
+        } else {
+            self.select_only(path);
+        }
+    }
+
+    fn keyboard(&mut self, ui: &Ui, columns: usize) -> bool {
+        if self.items.is_empty() || ui.ctx().egui_wants_keyboard_input() {
+            return false;
+        }
+        let pressed = |k| ui.input(|i| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt);
+        let current = self.anchor.as_ref().and_then(|a| self.items.iter().position(|i| i.path == *a));
+        let last = self.items.len() - 1;
+        let target = match current {
+            _ if pressed(Key::Home) => Some(0),
+            _ if pressed(Key::End) => Some(last),
+            None if [Key::ArrowDown, Key::ArrowRight].into_iter().any(pressed) => Some(0),
+            Some(i) if pressed(Key::ArrowRight) => Some((i + 1).min(last)),
+            Some(i) if pressed(Key::ArrowLeft) => Some(i.saturating_sub(1)),
+            Some(i) if pressed(Key::ArrowDown) => Some((i + columns).min(last)),
+            Some(i) if pressed(Key::ArrowUp) => Some(i.checked_sub(columns).unwrap_or(i)),
+            _ => None,
+        };
+        if let Some(target) = target {
+            self.select_only(self.items[target].path.clone());
+            self.scroll_to = Some(target);
+        }
+        self.selected.len() == 1 && pressed(Key::Enter)
+    }
+}
+
+const ITEM_MENU: [&[Command]; 4] = [
+    &[Command::Open, Command::OpenExternal, Command::Reveal],
+    &[Command::Stack, Command::Unstack, Command::ToPdf],
+    &[Command::RotateLeft, Command::RotateRight],
+    &[Command::Rename, Command::Properties, Command::Duplicate, Command::Delete],
+];
+
+impl App {
+    pub fn show_desktop(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        if self.settings.show_folders {
+            Panel::left("dossiers")
+                .default_size(230.0)
+                .size_range(150.0..=460.0)
+                .frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(8, 8)))
+                .show(ui, |ui| self.folder_tree(ui));
+        }
+        let desk = Frame::new().fill(p.desk).inner_margin(Margin::same(10));
+        egui::CentralPanel::default().frame(desk).show(ui, |ui| {
+            if self.desktop.sorted != Some((self.settings.sort, self.settings.descending)) {
+                self.desktop.sort(&self.settings);
+            }
+            if !self.search.text.trim().is_empty() {
+                self.search_results(ui);
+                return;
+            }
+            self.breadcrumb(ui);
+            if let Some(error) = &self.desktop.error {
+                empty(ui, ph::FOLDER_DASHED, "Ce dossier n'est pas accessible", error);
+            } else if self.desktop.items.is_empty() {
+                if self.desktop.folder.is_none() {
+                    empty(ui, ph::FOLDER_OPEN, "Aucun dossier affiché", "Ajoutez un dossier depuis l'onglet Bureau.");
+                } else if self.desktop.loaded {
+                    empty(ui, ph::FILES, "Ce dossier est vide", "Déposez ici des PDF ou des images, ou utilisez « Importer ».");
+                }
+            } else {
+                match self.settings.view {
+                    ViewMode::Thumbnails => self.grid(ui),
+                    ViewMode::Details => self.details(ui),
+                }
+            }
+        });
+    }
+
+    fn folder_tree(&mut self, ui: &mut Ui) {
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let roots = self.settings.roots.clone();
+            for (i, root) in roots.iter().enumerate() {
+                self.folder_row(ui, &root.path, 0, root.color, Some(i));
+            }
+            if let Some(path) = paperport_folder().filter(|p| !roots.iter().any(|r| r.path == *p)) {
+                ui.add_space(14.0);
+                ui.label("Un dossier PaperPort existe sur ce PC.");
+                if ui.button("L'afficher ici").on_hover_text("Rien n'est copié ni déplacé.").clicked() {
+                    self.add_root(path);
+                }
+            }
+        });
+    }
+
+    fn folder_row(&mut self, ui: &mut Ui, path: &Path, depth: usize, color: u8, root: Option<usize>) {
+        let p = theme::palette(ui.ctx());
+        let folders = self.listings.get(path).map(|l| l.folders.clone());
+        if folders.is_none() && !self.desktop.expanded.contains(path) && depth < 2 {
+            // Une seule demande par dossier : la réponse remplit `listings`.
+            self.listings.insert(path.into(), Listing { items: Ok(vec![]), folders: vec![] });
+            let _ = self.scanner.requests.send(Request::Children(path.into()));
+        }
+        let folders = folders.unwrap_or_default();
+        let expanded = self.desktop.expanded.contains(path);
+        let current = self.desktop.folder.as_deref() == Some(path);
+
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 27.0), Sense::click());
+        let dropping = response.dnd_hover_payload::<Dragged>().is_some();
+        if current || dropping || response.hovered() {
+            let fill = if current || dropping { p.accent_soft } else { p.raised };
+            ui.painter().rect_filled(rect, rounded(4), fill);
+        }
+        if dropping {
+            ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+        }
+        let x = rect.left() + 4.0 + depth as f32 * 14.0;
+        let toggle = Rect::from_min_size(pos2(x, rect.top()), vec2(18.0, rect.height()));
+        if !folders.is_empty() {
+            let caret = if expanded { ph::CARET_DOWN } else { ph::CARET_RIGHT };
+            ui.painter().text(toggle.center(), Align2::CENTER_CENTER, caret, FontId::proportional(12.0), p.muted);
+            let toggle = ui.interact(toggle, response.id.with("deplier"), Sense::click());
+            if toggle.clicked() && !self.desktop.expanded.remove(path) {
+                self.desktop.expanded.insert(path.into());
+                for child in &folders {
+                    let _ = self.scanner.requests.send(Request::Children(child.clone()));
+                }
+            }
+        }
+        let tint = theme::FOLDERS[color as usize % theme::FOLDERS.len()];
+        ui.painter().text(
+            pos2(x + 28.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            if current { ph::FOLDER_OPEN } else { ph::FOLDER },
+            FontId::proportional(18.0),
+            tint,
+        );
+        let name = name_of(path);
+        let width = (rect.right() - x - 44.0).max(10.0);
+        let galley = elided(ui, &name, 13.5, p.text, width, 1);
+        ui.painter().galley(pos2(x + 42.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Dossier {name}")));
+
+        if response.clicked() {
+            self.go_to(path.into());
+        }
+        if response.double_clicked() && !folders.is_empty() {
+            self.desktop.expanded.insert(path.into());
+        }
+        if let Some(dragged) = response.dnd_release_payload::<Dragged>() {
+            self.move_items(dragged.0.clone(), path.into());
+        }
+        response.context_menu(|ui| {
+            if ui.button("Nouveau dossier").clicked() {
+                self.dialog = Some(crate::dialog::Dialog::NewFolder { parent: path.into(), name: String::new() });
+                ui.close();
+            }
+            match root {
+                Some(index) => {
+                    ui.horizontal(|ui| {
+                        for (i, tint) in theme::FOLDERS.iter().enumerate() {
+                            if ui.button(RichText::new(ph::FOLDER).color(*tint)).clicked() {
+                                self.settings.roots[index].color = i as u8;
+                                ui.close();
+                            }
+                        }
+                    });
+                    if ui.button("Ne plus afficher").on_hover_text("Le dossier reste sur le disque.").clicked() {
+                        self.settings.roots.remove(index);
+                        ui.close();
+                    }
+                }
+                None => {
+                    if ui.button("Renommer").clicked() {
+                        self.dialog = Some(crate::dialog::Dialog::Rename { path: path.into(), name: name_of(path) });
+                        ui.close();
+                    }
+                }
+            }
+        });
+        if expanded {
+            for child in &folders {
+                self.folder_row(ui, child, depth + 1, color, None);
+            }
+        }
+    }
+
+    fn breadcrumb(&mut self, ui: &mut Ui) {
+        let Some(folder) = self.desktop.folder.clone() else { return };
+        let root = self.settings.roots.iter().map(|r| &r.path).filter(|r| folder.starts_with(r)).max_by_key(|r| r.as_os_str().len()).cloned();
+        let mut chain: Vec<PathBuf> = folder
+            .ancestors()
+            .take_while(|p| root.as_ref().is_some_and(|r| p.starts_with(r)))
+            .map(Path::to_path_buf)
+            .collect();
+        chain.reverse();
+        if chain.is_empty() {
+            chain.push(folder);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let last = chain.len() - 1;
+            for (i, path) in chain.into_iter().enumerate() {
+                if i == last {
+                    ui.label(RichText::new(name_of(&path)).heading());
+                } else {
+                    let button = egui::Button::new(RichText::new(name_of(&path)).heading()).frame_when_inactive(false);
+                    if ui.add(button).clicked() {
+                        self.go_to(path);
+                    }
+                    ui.weak(ph::CARET_RIGHT);
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    fn grid(&mut self, ui: &mut Ui) {
+        const LABEL: f32 = 40.0;
+        const GAP: f32 = 10.0;
+        let size = self.settings.thumb_size;
+        let cell = vec2(size, size + LABEL);
+        let width = ui.available_width() - 12.0;
+        let columns = (((width + GAP) / (cell.x + GAP)) as usize).max(1);
+        self.desktop.columns = columns;
+        let open = self.desktop.keyboard(ui, columns);
+        let rows = self.desktop.items.len().div_ceil(columns);
+        let mut area = ScrollArea::vertical().id_salt(&self.desktop.folder).auto_shrink(false);
+        if let Some(index) = self.desktop.scroll_to.take() {
+            // Centre la ligne visée ; egui borne lui-même le défilement.
+            let top = (index / columns) as f32 * (cell.y + GAP);
+            area = area.vertical_scroll_offset((top - (ui.available_height() - cell.y) / 2.0).max(0.0));
+        }
+        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+        let mut last_visible = 0;
+        area.show_rows(ui, cell.y, rows, |ui, range| {
+            for row in range {
+                ui.horizontal(|ui| {
+                    for index in row * columns..((row + 1) * columns).min(self.desktop.items.len()) {
+                        let (rect, response) = ui.allocate_exact_size(cell, Sense::click_and_drag());
+                        self.grid_item(ui, index, rect, &response);
+                        last_visible = index;
+                    }
+                });
+            }
+        });
+        // Prépare les deux lignes suivantes pendant qu'on regarde celles-ci.
+        for item in self.desktop.items.iter().skip(last_visible + 1).take(columns * 2) {
+            if item.kind.viewable() {
+                self.thumbs.get(&thumb_key(&item.path, item.stamp));
+            }
+        }
+        if open {
+            self.execute(&ui.ctx().clone(), Command::Open);
+        }
+    }
+
+    fn grid_item(&mut self, ui: &mut Ui, index: usize, rect: Rect, response: &egui::Response) {
+        let p = theme::palette(ui.ctx());
+        let item = self.desktop.items[index].clone();
+        let selected = self.desktop.selected.contains(&item.path);
+        let over = response.dnd_hover_payload::<Dragged>().filter(|d| !d.0.contains(&item.path));
+        let can_stack = item.kind.viewable()
+            && over.as_ref().is_some_and(|d| d.0.iter().all(|p| Kind::of(p).viewable()));
+        if selected || can_stack {
+            ui.painter().rect_filled(rect, 6.0, p.accent_soft);
+        }
+        if selected || response.hovered() || can_stack {
+            ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+        }
+        let image = Rect::from_min_max(rect.min + vec2(9.0, 9.0), rect.max - vec2(9.0, 42.0));
+        let thumb = if item.kind.viewable() {
+            self.thumbs.get(&thumb_key(&item.path, item.stamp))
+        } else {
+            None
+        };
+        paint_document(ui.painter(), image, thumb, &item.path, selected);
+        let galley = elided(ui, &item.name, 12.5, p.text, rect.width() - 14.0, 2);
+        let at = pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - 37.0);
+        ui.painter().galley(at, galley, p.text);
+        if can_stack {
+            let text = format!("{}  Empiler", ph::STACK);
+            ui.painter().text(image.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), p.accent);
+        }
+        self.item_input(ui, index, &item, response);
+    }
+
+    fn item_input(&mut self, ui: &mut Ui, index: usize, item: &Item, response: &egui::Response) {
+        response.widget_info(|| {
+            let selected = self.desktop.selected.contains(&item.path);
+            egui::WidgetInfo::selected(egui::Role::Button, true, selected, &item.name)
+        });
+        if response.clicked() {
+            self.desktop.click(index, ui.input(|i| i.modifiers));
+        }
+        let selected = self.desktop.selected.contains(&item.path);
+        if (response.secondary_clicked() || response.drag_started()) && !selected {
+            self.desktop.select_only(item.path.clone());
+        }
+        if response.double_clicked() {
+            self.open(item.path.clone());
+        }
+        if response.drag_started() || response.dragged() {
+            response.dnd_set_drag_payload(Dragged(self.desktop.selected_in_order()));
+            if let Some(at) = ui.ctx().pointer_interact_pos() {
+                let count = self.desktop.selected.len();
+                let text = if count > 1 { format!("{count} éléments") } else { item.name.clone() };
+                egui::Area::new(egui::Id::unique("glisse"))
+                    .order(egui::Order::Tooltip)
+                    .interactable(false)
+                    .fixed_pos(at + vec2(14.0, 10.0))
+                    .show(ui.ctx(), |ui| Frame::popup(ui.style()).show(ui, |ui| ui.label(text)));
+            }
+        }
+        if let Some(dragged) = response.dnd_release_payload::<Dragged>()
+            && !dragged.0.contains(&item.path)
+            && item.kind.viewable()
+            && dragged.0.iter().all(|p| Kind::of(p).viewable())
+        {
+            let mut paths = vec![item.path.clone()];
+            paths.extend(dragged.0.iter().cloned());
+            self.stack(paths);
+        }
+        let mut run = None;
+        response.context_menu(|ui| {
+            for (i, group) in ITEM_MENU.iter().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                for &command in *group {
+                    if menu_item(ui, command, self.enabled(command)) {
+                        run = Some(command);
+                    }
+                }
+            }
+        });
+        if let Some(command) = run {
+            self.execute(&ui.ctx().clone(), command);
+        }
+    }
+
+    fn details(&mut self, ui: &mut Ui) {
+        const ROW: f32 = 34.0;
+        let p = theme::palette(ui.ctx());
+        let width = ui.available_width() - 12.0;
+        // Largeurs : nom, type, modification, taille.
+        let columns = [(width - 330.0).max(140.0), 80.0, 150.0, 100.0];
+        let (header, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+        let mut x = header.left();
+        let sorts = [("Nom", SortBy::Name), ("Type", SortBy::Kind), ("Modifié le", SortBy::Date), ("Taille", SortBy::Size)];
+        for ((label, sort), w) in sorts.into_iter().zip(columns) {
+            let rect = Rect::from_min_size(pos2(x, header.top()), vec2(w, header.height()));
+            let response = ui.interact(rect, ui.make_persistent_id(label), Sense::click());
+            let active = self.settings.sort == sort;
+            let arrow = match (active, self.settings.descending) {
+                (false, _) => "",
+                (_, false) => ph::CARET_UP,
+                (_, true) => ph::CARET_DOWN,
+            };
+            let color = if active || response.hovered() { p.text } else { p.muted };
+            let text = format!("{label}  {arrow}");
+            ui.painter().text(rect.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(12.5), color);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Trier par {label}")));
+            if response.clicked() {
+                self.settings.descending = active && !self.settings.descending;
+                self.settings.sort = sort;
+            }
+            x += w;
+        }
+        let open = self.desktop.keyboard(ui, 1);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut area = ScrollArea::vertical().id_salt("details").auto_shrink(false);
+        if let Some(index) = self.desktop.scroll_to.take() {
+            area = area.vertical_scroll_offset((index as f32 * ROW - ui.available_height() / 2.0).max(0.0));
+        }
+        area.show_rows(ui, ROW, self.desktop.items.len(), |ui, range| {
+            for index in range {
+                let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click_and_drag());
+                let item = self.desktop.items[index].clone();
+                let selected = self.desktop.selected.contains(&item.path);
+                if selected || response.hovered() {
+                    ui.painter().rect_filled(rect, 4.0, if selected { p.accent_soft } else { p.panel });
+                }
+                let icon = Rect::from_min_size(rect.min + vec2(6.0, 3.0), vec2(28.0, ROW - 6.0));
+                let thumb = if item.kind.viewable() { self.thumbs.get(&thumb_key(&item.path, item.stamp)) } else { None };
+                paint_document(ui.painter(), icon, thumb, &item.path, false);
+                let ext = item.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+                let mut x = rect.left();
+                let cells = [
+                    (item.name.clone(), p.text, 42.0),
+                    (ext, p.muted, 6.0),
+                    (date(item.stamp.mtime), p.muted, 6.0),
+                    (file_size(item.stamp.size), p.muted, 6.0),
+                ];
+                for ((text, color, pad), w) in cells.into_iter().zip(columns) {
+                    let galley = elided(ui, &text, 13.0, color, w - pad - 6.0, 1);
+                    ui.painter().galley(pos2(x + pad, rect.center().y - galley.size().y / 2.0), galley, color);
+                    x += w;
+                }
+                self.item_input(ui, index, &item, &response);
+            }
+        });
+        if open {
+            self.execute(&ui.ctx().clone(), Command::Open);
+        }
+    }
+
+    fn search_results(&mut self, ui: &mut Ui) {
+        const ROW: f32 = 92.0;
+        let p = theme::palette(ui.ctx());
+        let Some(hits) = &self.search.hits else {
+            ui.spinner();
+            return;
+        };
+        let folder = self.desktop.folder.clone();
+        let hits: Vec<Hit> = hits
+            .iter()
+            .filter(|h| self.search.scope != Scope::Folder || h.path.parent() == folder.as_deref())
+            .cloned()
+            .collect();
+        if hits.is_empty() {
+            empty(ui, ph::MAGNIFYING_GLASS, "Aucun document trouvé",
+                "Essayez « Partout », ou un seul mot. Les pages numérisées sans texte ne sont trouvées que par leur nom.");
+            return;
+        }
+        let n = hits.len();
+        ui.label(RichText::new(format!("{n} document{}", if n > 1 { "s" } else { "" })).heading());
+        ui.add_space(4.0);
+        ScrollArea::vertical().id_salt("resultats").auto_shrink(false).show_rows(ui, ROW, n, |ui, range| {
+            for hit in &hits[range] {
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width() - 12.0, ROW), Sense::click());
+                let selected = self.desktop.selected.contains(&hit.path);
+                let fill = if selected { p.accent_soft } else { p.panel };
+                ui.painter().rect_filled(rect, 6.0, fill);
+                if response.hovered() {
+                    ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, p.accent), StrokeKind::Inside);
+                }
+                let image = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(66.0, ROW - 16.0));
+                let stamp = Stamp::of(&hit.path).unwrap_or_default();
+                let thumb = if Kind::of(&hit.path).viewable() { self.thumbs.get(&thumb_key(&hit.path, stamp)) } else { None };
+                paint_document(ui.painter(), image, thumb, &hit.path, false);
+                let left = image.right() + 14.0;
+                let width = rect.right() - left - 12.0;
+                let name = name_of(&hit.path);
+                let galley = elided(ui, &name, 14.5, p.text, width, 1);
+                ui.painter().galley(pos2(left, rect.top() + 8.0), galley, p.text);
+                let place = hit.path.parent().map(name_of).unwrap_or_default();
+                let galley = elided(ui, &place, 12.0, p.muted, width, 1);
+                ui.painter().galley(pos2(left, rect.top() + 28.0), galley, p.muted);
+                let galley = snippet(ui, &hit.snippet, width, p);
+                ui.painter().galley(pos2(left, rect.top() + 48.0), galley, p.text);
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Résultat {name}")));
+                if response.clicked() {
+                    self.desktop.select_only(hit.path.clone());
+                }
+                if response.double_clicked() {
+                    self.open(hit.path.clone());
+                    if let Some(viewer) = &mut self.viewer {
+                        viewer.find_text(matched(&hit.snippet));
+                    }
+                }
+            }
+        });
+        if self.desktop.selected.len() == 1 && ui.input(|i| i.key_pressed(Key::Enter)) && self.dialog.is_none() {
+            let path = self.desktop.selected_in_order().remove(0);
+            let text = hits.iter().find(|h| h.path == path).map(|h| matched(&h.snippet));
+            if let Some(text) = text {
+                self.open(path);
+                if let Some(viewer) = &mut self.viewer {
+                    viewer.find_text(text);
+                }
+            }
+        }
+    }
+}
+
+/// Premier passage trouvé, tel qu'il est écrit dans le document.
+fn matched(snippet: &str) -> String {
+    snippet
+        .split_once('\u{1}')
+        .and_then(|(_, rest)| rest.split_once('\u{2}'))
+        .map(|(text, _)| text.to_owned())
+        .unwrap_or_default()
+}
+
+fn snippet(ui: &Ui, text: &str, width: f32, p: &theme::Palette) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 2, ..Default::default() };
+    let clean = text.replace(['\r', '\n'], " ");
+    for (i, part) in clean.split(['\u{1}', '\u{2}']).enumerate() {
+        let hit = i % 2 == 1;
+        job.append(part, 0.0, egui::TextFormat {
+            font_id: FontId::proportional(12.5),
+            color: if hit { p.text } else { p.muted },
+            background: if hit { p.accent_soft } else { Color32::TRANSPARENT },
+            ..Default::default()
+        });
+    }
+    ui.painter().layout_job(job)
+}
+
+fn elided(ui: &Ui, text: &str, size: f32, color: Color32, width: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), FontId::proportional(size), color, width);
+    job.wrap.max_rows = rows;
+    job.wrap.break_anywhere = rows == 1;
+    ui.painter().layout_job(job)
+}
+
+fn thumb_key(path: &Path, stamp: Stamp) -> ThumbKey {
+    ThumbKey { path: path.into(), page: 0, stamp }
+}
+
+fn empty(ui: &mut Ui, icon: &str, title: &str, detail: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.3).max(20.0));
+        let p = theme::palette(ui.ctx());
+        ui.label(RichText::new(icon).size(46.0).color(p.muted));
+        ui.label(RichText::new(title).heading());
+        ui.label(RichText::new(detail).color(p.muted));
+    });
+}

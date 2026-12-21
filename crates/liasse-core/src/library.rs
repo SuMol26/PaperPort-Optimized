@@ -430,30 +430,26 @@ impl History {
 
     /// Remplace le contenu d'un fichier.
     pub fn replace(&mut self, label: &str, path: &Path, bytes: &[u8]) -> Result<()> {
-        let undo = self.backup(path)?;
-        write_atomic(path, bytes)?;
-        self.push(label, vec![undo]);
-        Ok(())
+        self.change(label, Change { replace: Some((path, bytes)), ..Default::default() }).map(drop)
     }
 
-    /// Crée des fichiers, puis met à la corbeille ceux qu'ils remplacent.
-    /// Rien n'est supprimé tant que tout n'est pas écrit.
-    pub fn create_and_discard(
-        &mut self,
-        label: &str,
-        folder: &Path,
-        files: &[(String, &str, Vec<u8>)],
-        discard: &[PathBuf],
-    ) -> Result<Vec<PathBuf>> {
+    /// Écrit tout d'abord, puis met à la corbeille ce qui a été remplacé : si une écriture
+    /// échoue, rien n'a été supprimé. Renvoie les fichiers créés.
+    pub fn change(&mut self, label: &str, change: Change) -> Result<Vec<PathBuf>> {
         let (mut steps, mut created) = (Vec::new(), Vec::new());
         let result = (|| -> Result<()> {
-            for (stem, ext, bytes) in files {
-                let target = free_path(folder, stem, ext);
-                write_atomic(&target, bytes)?;
+            if let Some((path, bytes)) = change.replace {
+                let undo = self.backup(path)?;
+                write_atomic(path, bytes)?;
+                steps.push(undo);
+            }
+            for file in change.create {
+                let target = free_path(file.folder, &file.stem, "pdf");
+                write_atomic(&target, &file.bytes)?;
                 steps.push(Undo::Remove { stamp: Stamp::of(&target)?, path: target.clone() });
                 created.push(target);
             }
-            for path in discard {
+            for path in change.discard {
                 let undo = self.backup(path)?;
                 self.discard(path)?;
                 steps.push(undo);
@@ -463,6 +459,20 @@ impl History {
         self.push(label, steps);
         result.map(|()| created)
     }
+}
+
+/// PDF à créer, sous un nom libre.
+pub struct NewFile<'a> {
+    pub folder: &'a Path,
+    pub stem: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+pub struct Change<'a> {
+    pub replace: Option<(&'a Path, &'a [u8])>,
+    pub create: Vec<NewFile<'a>>,
+    pub discard: &'a [PathBuf],
 }
 
 fn plural(verb: &str, n: usize) -> String {
@@ -534,6 +544,18 @@ mod tests {
         fs::write(&made[0], b"travail de l'utilisateur").unwrap();
         h.undo().unwrap();
         assert!(made[0].exists());
+    }
+
+    #[test]
+    fn a_failed_write_deletes_nothing() {
+        let (dir, mut h) = setup();
+        let file = dir.path().join("a.pdf");
+        fs::write(&file, b"x").unwrap();
+        let missing = dir.path().join("absent");
+        let create = vec![NewFile { folder: &missing, stem: "b".into(), bytes: vec![1] }];
+        let discard = std::slice::from_ref(&file);
+        assert!(h.change("Séparer", Change { replace: None, create, discard }).is_err());
+        assert!(file.exists());
     }
 
     #[test]

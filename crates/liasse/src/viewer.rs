@@ -1,0 +1,897 @@
+//! Visionneuse : volet des pages, page zoomable, recherche dans le document, annotations.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+
+use eframe::egui::{
+    self, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Frame, Key, Margin, Painter,
+    Panel, Pos2, Rect, RichText, ScrollArea, Sense, Shape as Paint, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
+};
+use egui_phosphor::regular as ph;
+use liasse_core::annot::{self, Annotation, Edit, Shape};
+use liasse_core::engine::{DocInfo, Event, OpenError, PageData, PageKey, ThumbKey};
+use liasse_core::geom::{self, PageGeom};
+use liasse_core::library::{Kind, Stamp, name_of};
+
+use crate::app::App;
+use crate::command::Command;
+use crate::dialog::{Dialog, TextTarget};
+use crate::theme;
+use crate::widgets::fit;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Tool {
+    #[default]
+    Hand,
+    Text,
+    Highlight,
+    Pencil,
+    Line,
+    Arrow,
+    Rectangle,
+    TextBox,
+    Note,
+    Stamp,
+}
+
+impl Tool {
+    pub fn from_command(command: Command) -> Option<Self> {
+        Some(match command {
+            Command::ToolHand => Self::Hand,
+            Command::ToolText => Self::Text,
+            Command::ToolHighlight => Self::Highlight,
+            Command::ToolPencil => Self::Pencil,
+            Command::ToolLine => Self::Line,
+            Command::ToolArrow => Self::Arrow,
+            Command::ToolRectangle => Self::Rectangle,
+            Command::ToolTextBox => Self::TextBox,
+            Command::ToolNote => Self::Note,
+            Command::ToolStamp => Self::Stamp,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Zoom {
+    Width,
+    Page,
+    /// 1.0 : taille réelle sur un écran à 96 points par pouce.
+    Factor(f32),
+}
+
+enum State {
+    Loading,
+    Ready(DocInfo),
+    Password { input: String, wrong: bool },
+    Failed(String),
+}
+
+struct PageView {
+    key: PageKey,
+    texture: Result<TextureHandle, String>,
+    data: Option<PageData>,
+}
+
+#[derive(Default)]
+struct Find {
+    open: bool,
+    text: String,
+    sent: String,
+    focus: bool,
+    found: BTreeMap<usize, Vec<geom::Rect>>,
+    current: usize,
+    done: bool,
+    /// Aller au premier résultat dès qu'il arrive.
+    jump: bool,
+}
+
+/// Geste en cours sur une page. Les points sont en coordonnées affichées, de 0 à 1.
+struct Gesture {
+    page: usize,
+    points: Vec<[f32; 2]>,
+    /// Annotation déplacée, s'il y en a une.
+    moving: Option<usize>,
+}
+
+/// Pages en cours de glissement dans le volet.
+struct DraggedPages(Vec<usize>);
+
+pub struct Viewer {
+    pub path: PathBuf,
+    pub stamp: Stamp,
+    pub kind: Kind,
+    state: State,
+    pub zoom: Zoom,
+    pub current: usize,
+    pub selected: BTreeSet<usize>,
+    anchor: usize,
+    pages: HashMap<usize, PageView>,
+    pub tool: Tool,
+    gesture: Option<Gesture>,
+    pub selected_annotation: Option<(usize, usize)>,
+    /// Annotations posées, à écrire dans le fichier.
+    pub edits: Vec<(usize, Edit)>,
+    /// Annotations posées, dessinées par l'interface en attendant le nouveau rendu.
+    pub pending: Vec<(usize, Annotation)>,
+    find: Find,
+    pub closing: bool,
+    offset: Vec2,
+    goto: Option<usize>,
+    set_offset: Option<Vec2>,
+    scale: f32,
+    scale_since: f64,
+    strip_to: Option<usize>,
+}
+
+const GAP: f32 = 14.0;
+const MARGIN: f32 = 20.0;
+const POINTS_TO_UI: f32 = 96.0 / 72.0;
+/// Taille d'un pixel d'image, en points : une image à 150 points par pouce.
+const PIXEL: f32 = 72.0 / 150.0;
+const STAMP_SIZE: [f32; 2] = [130.0, 38.0];
+
+impl Viewer {
+    pub fn new(path: PathBuf, stamp: Stamp) -> Self {
+        Self {
+            kind: Kind::of(&path),
+            path,
+            stamp,
+            state: State::Loading,
+            zoom: Zoom::Width,
+            current: 0,
+            selected: BTreeSet::new(),
+            anchor: 0,
+            pages: HashMap::new(),
+            tool: Tool::Hand,
+            gesture: None,
+            selected_annotation: None,
+            edits: Vec::new(),
+            pending: Vec::new(),
+            find: Find::default(),
+            closing: false,
+            offset: Vec2::ZERO,
+            goto: None,
+            set_offset: None,
+            scale: 0.0,
+            scale_since: 0.0,
+            strip_to: None,
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        matches!(self.state, State::Ready(_))
+    }
+
+    pub fn page_count(&self) -> usize {
+        match &self.state {
+            State::Ready(doc) => doc.sizes.len(),
+            _ => 0,
+        }
+    }
+
+    /// Pages visées par une commande : la sélection du volet, sinon la page affichée.
+    pub fn chosen_pages(&self) -> Vec<usize> {
+        if self.selected.is_empty() { vec![self.current] } else { self.selected.iter().copied().collect() }
+    }
+
+    pub fn status(&self) -> String {
+        let count = self.page_count();
+        if count == 0 {
+            return name_of(&self.path);
+        }
+        let mut text = format!(
+            "{}   Page {} sur {count}   {:.0} %",
+            name_of(&self.path),
+            self.current + 1,
+            self.scale / POINTS_TO_UI * 100.0
+        );
+        if self.selected.len() > 1 {
+            text += &format!("   {} pages choisies", self.selected.len());
+        }
+        text
+    }
+
+    /// Le fichier a changé : nouveau rendu, même endroit.
+    pub fn reload(&mut self, stamp: Stamp, pages_changed: bool) {
+        self.stamp = stamp;
+        self.selected_annotation = None;
+        self.gesture = None;
+        if pages_changed {
+            self.pages.clear();
+            self.pending.clear();
+            self.find.sent.clear();
+        }
+    }
+
+    pub fn go_to_page(&mut self, page: usize) {
+        self.goto = Some(page.min(self.page_count().saturating_sub(1)));
+        self.selected.clear();
+    }
+
+    pub fn zoom_by(&mut self, factor: f32) {
+        self.zoom = Zoom::Factor((self.scale / POINTS_TO_UI * factor).clamp(0.05, 16.0));
+    }
+
+    pub fn open_find(&mut self) {
+        self.find.open = true;
+        self.find.focus = true;
+    }
+
+    pub fn find_text(&mut self, text: String) {
+        if !text.is_empty() && self.kind == Kind::Pdf {
+            self.find.open = true;
+            self.find.text = text;
+        }
+    }
+
+    /// Échap : abandonne d'abord ce qui est en cours. Rend faux s'il n'y avait rien.
+    pub fn escape(&mut self) -> bool {
+        if self.gesture.take().is_some() || self.selected_annotation.take().is_some() {
+            return true;
+        }
+        if self.tool != Tool::Hand {
+            self.tool = Tool::Hand;
+            return true;
+        }
+        std::mem::take(&mut self.find.open)
+    }
+
+    pub fn receive(&mut self, ctx: &Context, event: Event) {
+        match event {
+            Event::Opened { path, stamp, result } if path == self.path && stamp == self.stamp => {
+                self.state = match result {
+                    Ok(mut doc) => {
+                        if self.kind == Kind::Image {
+                            for size in &mut doc.sizes {
+                                *size = size.map(|v| v * PIXEL);
+                            }
+                        }
+                        self.current = self.current.min(doc.sizes.len().saturating_sub(1));
+                        let count = doc.sizes.len();
+                        self.selected.retain(|&p| p < count);
+                        State::Ready(doc)
+                    }
+                    Err(OpenError::Password) => {
+                        let wrong = matches!(self.state, State::Password { .. });
+                        State::Password { input: String::new(), wrong }
+                    }
+                    Err(OpenError::Other(e)) => State::Failed(e),
+                };
+            }
+            Event::Page { key, image, data } if key.path == self.path && key.stamp == self.stamp => {
+                let texture = image.map(|image| {
+                    let size = [image.width() as usize, image.height() as usize];
+                    let image = if self.kind == Kind::Pdf {
+                        // Fond blanc opaque : aucune conversion d'alpha à faire.
+                        ColorImage::from_rgba_premultiplied(size, &image)
+                    } else {
+                        ColorImage::from_rgba_unmultiplied(size, &image)
+                    };
+                    ctx.load_texture("page", image, TextureOptions::LINEAR)
+                });
+                if self.edits.is_empty() {
+                    self.pending.retain(|(page, _)| *page != key.page);
+                }
+                self.pages.insert(key.page, PageView { key, texture, data });
+            }
+            Event::Found { path, query, page, rects } if path == self.path && query == self.find.sent => {
+                self.find.found.insert(page, rects);
+                if std::mem::take(&mut self.find.jump) {
+                    self.goto = Some(page);
+                    self.find.current = 0;
+                }
+            }
+            Event::FindDone { path, query } if path == self.path && query == self.find.sent => {
+                self.find.done = true;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn add_text(&mut self, target: TextTarget, text: String, size: f32, color: annot::Color) {
+        match target {
+            TextTarget::Note { page, at } => self.add(page, Shape::Note { at, text }, color),
+            TextTarget::Box { page, mut rect } => {
+                // Le cadre s'allonge vers le bas si le texte n'y tient pas.
+                let rotated = self.geom(page).is_some_and(|g| g.rotation % 180 == 90);
+                if !rotated {
+                    rect.y0 = rect.y0.min(rect.y1 - annot::text_box_height(&text, size, rect.width()));
+                }
+                self.add(page, Shape::TextBox { rect, text, size }, color);
+            }
+        }
+    }
+
+    fn add(&mut self, page: usize, shape: Shape, color: annot::Color) {
+        let annotation = Annotation { shape, color };
+        self.pending.push((page, annotation.clone()));
+        self.edits.push((page, Edit::Add(annotation)));
+    }
+
+    fn geom(&self, page: usize) -> Option<PageGeom> {
+        self.pages.get(&page)?.data.as_ref().map(|d| d.geom)
+    }
+
+    /// Dessine tout et rend les pages à calculer, les plus urgentes d'abord.
+    pub fn show(&mut self, ui: &mut Ui, app: &mut App) -> Vec<PageKey> {
+        let p = theme::palette(ui.ctx());
+        if self.page_count() > 1 {
+            Panel::left("pages")
+                .default_size(150.0)
+                .size_range(100.0..=340.0)
+                .frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(8, 8)))
+                .show(ui, |ui| self.strip(ui, app));
+        }
+        if self.find.open {
+            let frame = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(10, 5));
+            Panel::top("recherche-page").frame(frame).show(ui, |ui| self.find_bar(ui, app));
+        }
+        let mut wanted = Vec::new();
+        egui::CentralPanel::default().frame(Frame::new().fill(p.desk)).show(ui, |ui| match &mut self.state {
+            State::Ready(_) => wanted = self.canvas(ui, app),
+            State::Loading => {
+                ui.centered_and_justified(|ui| ui.spinner());
+            }
+            State::Failed(error) => {
+                let error = error.clone();
+                message(ui, ph::FILE_X, "Ce document ne s'ouvre pas", &error);
+            }
+            State::Password { input, wrong } => {
+                message(ui, ph::LOCK_KEY, "Document protégé", "Saisissez son mot de passe pour le lire.");
+                ui.vertical_centered(|ui| {
+                    let edit = ui.add(egui::TextEdit::singleline(input).password(true).desired_width(240.0));
+                    edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Mot de passe"));
+                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if *wrong {
+                        ui.colored_label(p.error, "Ce mot de passe n'est pas le bon.");
+                    }
+                    if ui.button("Ouvrir").clicked() || enter {
+                        app.engine.open(self.path.clone(), self.stamp, Some(input.clone()));
+                    }
+                });
+            }
+        });
+        wanted
+    }
+
+    fn strip(&mut self, ui: &mut Ui, app: &mut App) {
+        let p = theme::palette(ui.ctx());
+        let State::Ready(doc) = &self.state else { return };
+        let count = doc.sizes.len();
+        let width = ui.available_width() - 10.0;
+        let row = width * 1.15 + 20.0;
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let mut area = ScrollArea::vertical().id_salt("volet").auto_shrink(false);
+        if let Some(page) = self.strip_to.take() {
+            let top = page as f32 * (row + 6.0);
+            area = area.vertical_scroll_offset((top - (ui.available_height() - row) / 2.0).max(0.0));
+        }
+        let mut dropped = None;
+        area.show_rows(ui, row, count, |ui, range| {
+            for page in range {
+                let (rect, response) = ui.allocate_exact_size(vec2(width, row), Sense::click_and_drag());
+                let selected = self.selected.contains(&page);
+                if selected {
+                    ui.painter().rect_filled(rect, 5.0, p.accent_soft);
+                }
+                let key = ThumbKey { path: self.path.clone(), page: page as u32, stamp: self.stamp };
+                let State::Ready(doc) = &self.state else { return };
+                let area = Rect::from_min_max(rect.min + vec2(8.0, 6.0), rect.max - vec2(8.0, 22.0));
+                let sheet = fit(Vec2::from(doc.sizes[page]), area);
+                ui.painter().rect_filled(sheet, 1.0, p.raised);
+                if let Some(Ok(texture)) = app.thumbs.get(&key).map(|t| t.texture.as_ref()) {
+                    paint_texture(ui.painter(), texture, sheet);
+                }
+                let current = page == self.current;
+                let line = if current { Stroke::new(2.0, p.accent) } else { Stroke::new(1.0, p.line) };
+                ui.painter().rect_stroke(sheet, 1.0, line, StrokeKind::Outside);
+                let color = if current { p.accent } else { p.muted };
+                ui.painter().text(
+                    rect.center_bottom() - vec2(0.0, 10.0),
+                    Align2::CENTER_CENTER,
+                    (page + 1).to_string(),
+                    FontId::proportional(12.0),
+                    color,
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, selected, format!("Page {}", page + 1))
+                });
+                if response.clicked() {
+                    let modifiers = ui.input(|i| i.modifiers);
+                    if modifiers.shift {
+                        self.selected = (self.anchor.min(page)..=self.anchor.max(page)).collect();
+                    } else if modifiers.command {
+                        if self.selected.is_empty() {
+                            self.selected.insert(self.current);
+                        }
+                        if !self.selected.remove(&page) {
+                            self.selected.insert(page);
+                        }
+                        self.anchor = page;
+                    } else {
+                        self.selected = BTreeSet::from([page]);
+                        self.anchor = page;
+                        self.goto = Some(page);
+                    }
+                }
+                if response.drag_started() && !self.selected.contains(&page) {
+                    self.selected = BTreeSet::from([page]);
+                }
+                if self.kind == Kind::Pdf {
+                    response.dnd_set_drag_payload(DraggedPages(self.selected.iter().copied().collect()));
+                    if let (Some(_), Some(at)) = (response.dnd_hover_payload::<DraggedPages>(), ui.ctx().pointer_interact_pos()) {
+                        let after = at.y > rect.center().y;
+                        let y = if after { rect.bottom() + 3.0 } else { rect.top() - 3.0 };
+                        ui.painter().hline(rect.x_range(), y, Stroke::new(3.0, p.accent));
+                        if let Some(pages) = response.dnd_release_payload::<DraggedPages>() {
+                            dropped = Some((pages.0.clone(), page + after as usize));
+                        }
+                    }
+                }
+            }
+        });
+        if let Some((pages, before)) = dropped {
+            // `move_pages` cherche la visionneuse dans l'application : on l'y remet le temps de l'appel.
+            self.lend(app, |app| app.move_pages(pages, before));
+        }
+    }
+
+    fn lend(&mut self, app: &mut App, work: impl FnOnce(&mut App)) {
+        let own = std::mem::replace(self, Viewer::new(PathBuf::new(), Stamp::default()));
+        app.viewer = Some(own);
+        work(app);
+        if let Some(own) = app.viewer.take() {
+            *self = own;
+        }
+    }
+
+    fn find_bar(&mut self, ui: &mut Ui, app: &App) {
+        ui.horizontal(|ui| {
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.find.text)
+                    .hint_text("Rechercher dans ce document")
+                    .desired_width(260.0),
+            );
+            if std::mem::take(&mut self.find.focus) {
+                edit.request_focus();
+            }
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let back = ui.input(|i| i.modifiers.shift);
+            if enter {
+                edit.request_focus();
+            }
+            let total: usize = self.find.found.values().map(Vec::len).sum();
+            let previous = ui.add_enabled(total > 0, egui::Button::new(ph::CARET_UP)).on_hover_text("Résultat précédent");
+            let next = ui.add_enabled(total > 0, egui::Button::new(ph::CARET_DOWN)).on_hover_text("Résultat suivant");
+            if total > 0 {
+                let step = if next.clicked() || (enter && !back) {
+                    1
+                } else if previous.clicked() || (enter && back) {
+                    total - 1
+                } else {
+                    0
+                };
+                if step > 0 {
+                    self.find.current = (self.find.current + step) % total;
+                    self.goto = self.hit(self.find.current).map(|(page, _)| page);
+                }
+                ui.label(format!("{} sur {total}{}", self.find.current + 1, if self.find.done { "" } else { "…" }));
+            } else if !self.find.sent.is_empty() && self.find.done {
+                ui.label("Aucun résultat");
+            }
+            if ui.button(ph::X).on_hover_text("Fermer").clicked() {
+                self.find.open = false;
+            }
+        });
+        if self.find.text != self.find.sent && self.ready() && self.kind == Kind::Pdf {
+            self.find.sent = self.find.text.clone();
+            self.find.found.clear();
+            self.find.done = false;
+            self.find.jump = true;
+            self.find.current = 0;
+            app.engine.find(self.path.clone(), self.stamp, self.find.sent.clone(), self.current, self.page_count());
+        }
+    }
+
+    fn hit(&self, index: usize) -> Option<(usize, geom::Rect)> {
+        self.find.found.iter().flat_map(|(&page, rects)| rects.iter().map(move |r| (page, *r))).nth(index)
+    }
+
+    fn canvas(&mut self, ui: &mut Ui, app: &mut App) -> Vec<PageKey> {
+        let State::Ready(doc) = &self.state else { return Vec::new() };
+        let sizes: Vec<Vec2> = doc.sizes.iter().map(|&s| Vec2::from(s)).collect();
+        let view = ui.available_size();
+        let widest = sizes.iter().map(|s| s.x).fold(1.0, f32::max);
+        let now = ui.input(|i| i.time);
+
+        let pinch = ui.input(|i| i.zoom_delta());
+        let hovered = ui.rect_contains_pointer(ui.max_rect());
+        let mut focus = view / 2.0;
+        if hovered && pinch != 1.0 && self.scale > 0.0 {
+            self.zoom_by(pinch);
+            if let Some(at) = ui.ctx().pointer_interact_pos() {
+                focus = at - ui.max_rect().min;
+            }
+        }
+        let scale = match self.zoom {
+            Zoom::Width => (view.x - 2.0 * MARGIN - 10.0) / widest,
+            Zoom::Page => {
+                let s = sizes[self.current];
+                ((view.x - 2.0 * MARGIN) / s.x).min((view.y - 2.0 * GAP) / s.y)
+            }
+            Zoom::Factor(f) => f * POINTS_TO_UI,
+        }
+        .max(0.02);
+
+        let mut tops = Vec::with_capacity(sizes.len());
+        let mut y = GAP;
+        for size in &sizes {
+            tops.push(y);
+            y += size.y * scale + GAP;
+        }
+        let content = vec2((widest * scale + 2.0 * MARGIN).max(view.x), y);
+
+        if self.scale != scale {
+            if self.scale > 0.0 && self.goto.is_none() {
+                // Garde sous le pointeur ce qui s'y trouvait.
+                let ratio = scale / self.scale;
+                let gaps = (self.current as f32 + 1.0) * GAP;
+                let y = (self.offset.y + focus.y - gaps) * ratio + gaps - focus.y;
+                let x = (self.offset.x + focus.x) * ratio - focus.x;
+                self.set_offset = Some(vec2(x, y));
+            }
+            self.scale = scale;
+            self.scale_since = now;
+        }
+        if let Some(page) = self.goto.take() {
+            let page = page.min(sizes.len() - 1);
+            let mut top = tops[page] - GAP;
+            if let Some((_, rect)) = self.find.open.then(|| self.hit(self.find.current)).flatten().filter(|h| h.0 == page) {
+                let y = tops[page] + rect.y0 * sizes[page].y * scale;
+                if y - top > view.y * 0.7 {
+                    top = y - view.y * 0.35;
+                }
+            }
+            self.set_offset = Some(vec2(self.offset.x, top));
+            self.current = page;
+        }
+
+        let mut area = ScrollArea::both().id_salt("toile").auto_shrink(false);
+        if let Some(offset) = self.set_offset.take() {
+            area = area.scroll_offset(offset.max(Vec2::ZERO).min((content - view).max(Vec2::ZERO)));
+        }
+        let mut wanted = Vec::new();
+        let output = area.show_viewport(ui, |ui, viewport| {
+            ui.set_min_size(content);
+            let origin = ui.min_rect().min;
+            let first = tops.partition_point(|&t| t < viewport.top()).saturating_sub(1);
+            let last = tops.partition_point(|&t| t < viewport.bottom()).max(first + 1);
+            // La page affichée est celle qui occupe le milieu de la fenêtre.
+            let middle = viewport.top() + viewport.height() * 0.4;
+            let current = tops.partition_point(|&t| t < middle).saturating_sub(1);
+            if current != self.current && self.set_offset.is_none() {
+                self.current = current;
+                self.strip_to = Some(current);
+            }
+            let limit = ui.input(|i| i.max_texture_side).min(6000) as f32;
+            let settled = now - self.scale_since > 0.12 || self.pages.is_empty();
+            if !settled {
+                ui.ctx().request_repaint_after_secs(0.13);
+            }
+            for page in first..last {
+                let size = sizes[page] * scale;
+                let at = origin + vec2((content.x - size.x) / 2.0, tops[page]);
+                let rect = Rect::from_min_size(at, size);
+                let pixels = size * ui.ctx().pixels_per_point();
+                let shrink = (limit / pixels.x.max(pixels.y)).min(1.0);
+                let width = (pixels.x * shrink).round().max(1.0) as u32;
+                let key = PageKey { path: self.path.clone(), stamp: self.stamp, page, width };
+                self.page(ui, app, page, rect, scale);
+                if settled && self.pages.get(&page).is_none_or(|v| v.key != key) {
+                    wanted.push(key);
+                }
+            }
+            // Prépare la page suivante quand il n'y a plus rien d'urgent.
+            if wanted.is_empty() && last < sizes.len() && settled {
+                let pixels = sizes[last] * scale * ui.ctx().pixels_per_point();
+                let shrink = (limit / pixels.x.max(pixels.y)).min(1.0);
+                let width = (pixels.x * shrink).round().max(1.0) as u32;
+                let key = PageKey { path: self.path.clone(), stamp: self.stamp, page: last, width };
+                if self.pages.get(&last).is_none_or(|v| v.key != key) {
+                    wanted.push(key);
+                }
+            }
+            let near = first.saturating_sub(2)..last + 2;
+            self.pages.retain(|page, _| near.contains(page));
+        });
+        self.offset = output.state.clamped_offset();
+        wanted
+    }
+
+    fn page(&mut self, ui: &mut Ui, app: &mut App, page: usize, rect: Rect, scale: f32) {
+        let p = theme::palette(ui.ctx());
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, 0.0, Color32::WHITE);
+        match self.pages.get(&page).map(|v| &v.texture) {
+            Some(Ok(texture)) => paint_texture(&painter, texture, rect),
+            Some(Err(error)) => {
+                painter.text(rect.center(), Align2::CENTER_CENTER, error, FontId::proportional(14.0), p.error);
+            }
+            None => {
+                // La vignette, floue mais immédiate, en attendant le rendu.
+                let key = ThumbKey { path: self.path.clone(), page: page as u32, stamp: self.stamp };
+                if let Some(Ok(texture)) = app.thumbs.get(&key).map(|t| t.texture.as_ref()) {
+                    paint_texture(&painter, texture, rect);
+                }
+            }
+        }
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, p.line), StrokeKind::Outside);
+
+        let on_page = |r: geom::Rect| {
+            Rect::from_min_max(
+                rect.lerp_inside(vec2(r.x0, r.y0)),
+                rect.lerp_inside(vec2(r.x1, r.y1)),
+            )
+        };
+        if self.find.open {
+            let active = self.hit(self.find.current).filter(|h| h.0 == page).map(|h| h.1);
+            for &hit in self.find.found.get(&page).into_iter().flatten() {
+                let color = if active == Some(hit) {
+                    Color32::from_rgba_unmultiplied(0xF0, 0x8A, 0x00, 120)
+                } else {
+                    Color32::from_rgba_unmultiplied(0xFF, 0xD5, 0x00, 90)
+                };
+                painter.rect_filled(on_page(hit).expand(1.5), 2.0, color);
+            }
+        }
+        if let Some(geom) = self.geom(page) {
+            for (_, annotation) in self.pending.iter().filter(|(n, _)| *n == page) {
+                paint_annotation(&painter, annotation, &geom, rect, scale);
+            }
+            self.annotate(ui, app, page, rect, scale, geom);
+        } else {
+            let response = ui.interact(rect, ui.scope_id().with(("page", page)), Sense::drag());
+            self.pan(ui, &response);
+        }
+    }
+
+    fn pan(&mut self, ui: &Ui, response: &egui::Response) {
+        if response.dragged() {
+            self.set_offset = Some(self.offset - response.drag_delta());
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn annotate(&mut self, ui: &mut Ui, app: &mut App, page: usize, rect: Rect, scale: f32, geom: PageGeom) {
+        let p = theme::palette(ui.ctx());
+        let response = ui.interact(rect, ui.scope_id().with(("page", page)), Sense::click_and_drag());
+        let to_view = |at: Pos2| {
+            let v = (at - rect.min) / rect.size();
+            [v.x.clamp(0.0, 1.0), v.y.clamp(0.0, 1.0)]
+        };
+        let pointer = response.hover_pos().or(response.interact_pointer_pos()).map(to_view);
+        let settings = &app.settings;
+        let color = settings.annotation_color.map(|c| c as f32 / 255.0);
+        let width = settings.line_width;
+        let editable = self.kind == Kind::Pdf && self.edits.is_empty() && self.pending.is_empty();
+
+        if self.tool == Tool::Hand {
+            let existing = self.pages.get(&page).and_then(|v| v.data.as_ref()).map(|d| &d.annotations);
+            // La plus récente est au-dessus des autres.
+            let under = |v: [f32; 2]| {
+                existing?.iter().rev().find(|a| a.rect.contains(geom.to_pdf(v))).map(|a| (a.index, a.contents.clone()))
+            };
+            let hovered = pointer.and_then(under);
+            if let Some((_, contents)) = hovered.as_ref().filter(|(_, c)| !c.is_empty()) {
+                response.show_tooltip_text(contents);
+            }
+            let grabbed = ui.input(|i| i.pointer.press_origin()).map(to_view).and_then(under).map(|(i, _)| i);
+            let selected_rect = self.selected_annotation.filter(|(n, _)| *n == page).and_then(|(_, index)| {
+                existing?.iter().find(|a| a.index == index).map(|a| geom.rect_to_view(a.rect))
+            });
+            if response.clicked() {
+                self.selected_annotation = hovered.as_ref().map(|(index, _)| (page, *index));
+                self.selected.clear();
+            }
+            if response.drag_started()
+                && let (Some(index), Some(v), true) = (grabbed, pointer, editable)
+            {
+                self.selected_annotation = Some((page, index));
+                self.gesture = Some(Gesture { page, points: vec![v], moving: Some(index) });
+            }
+            let mut delta = Vec2::ZERO;
+            match self.gesture.as_mut().filter(|g| g.page == page) {
+                Some(gesture) => {
+                    if let Some(v) = pointer {
+                        gesture.points.truncate(1);
+                        gesture.points.push(v);
+                    }
+                    if let [from, to] = gesture.points[..] {
+                        delta = (Vec2::from(to) - Vec2::from(from)) * rect.size();
+                        if response.drag_stopped() {
+                            let (a, b) = (geom.to_pdf(from), geom.to_pdf(to));
+                            let by = [b[0] - a[0], b[1] - a[1]];
+                            if let Some(index) = gesture.moving {
+                                self.edits.push((page, Edit::Move { index, by }));
+                            }
+                            self.gesture = None;
+                        }
+                    }
+                }
+                None => self.pan(ui, &response),
+            }
+            if let Some(r) = selected_rect {
+                let frame = Rect::from_min_max(
+                    rect.lerp_inside(vec2(r.x0, r.y0)),
+                    rect.lerp_inside(vec2(r.x1, r.y1)),
+                );
+                let stroke = Stroke::new(1.5, Color32::from_rgb(0x0B, 0x68, 0x7F));
+                ui.painter().rect_stroke(frame.translate(delta).expand(3.0), 2.0, stroke, StrokeKind::Outside);
+            }
+            if hovered.is_some() && response.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            } else if response.hovered() && !response.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            }
+            return;
+        }
+
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
+        // Une note et un tampon se posent d'un clic.
+        if let (true, Some(v)) = (response.clicked(), response.interact_pointer_pos().map(to_view)) {
+            match self.tool {
+                Tool::Note => {
+                    let target = TextTarget::Note { page, at: geom.to_pdf(v) };
+                    app.dialog = Some(Dialog::AnnotationText { target, text: String::new() });
+                }
+                Tool::Stamp => {
+                    let size = Vec2::from(STAMP_SIZE) * scale / rect.size() / 2.0;
+                    let area = geom::Rect { x0: v[0] - size.x, y0: v[1] - size.y, x1: v[0] + size.x, y1: v[1] + size.y };
+                    self.add_stamp(app, page, geom.rect_to_pdf(area), color);
+                }
+                _ => {}
+            }
+        }
+        if response.drag_started()
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.gesture = Some(Gesture { page, points: vec![to_view(origin)], moving: None });
+        }
+        let Some(gesture) = self.gesture.as_mut().filter(|g| g.page == page) else { return };
+        if let Some(v) = response.interact_pointer_pos().map(to_view) {
+            if self.tool == Tool::Pencil {
+                let far = gesture.points.last().is_none_or(|last| {
+                    ((Vec2::from(v) - Vec2::from(*last)) * rect.size()).length() > 1.5
+                });
+                if far {
+                    gesture.points.push(v);
+                }
+            } else {
+                gesture.points.truncate(1);
+                gesture.points.push(v);
+            }
+        }
+        let points = gesture.points.clone();
+        let stopped = response.drag_stopped();
+        if stopped {
+            self.gesture = None;
+        }
+        let [from, .., to] = points[..] else { return };
+        let area = geom.rect_to_pdf(geom::Rect::from_points(from, to));
+        let big = area.width() > 2.0 && area.height() > 2.0;
+        let shape = match self.tool {
+            Tool::Highlight if big => Shape::Highlight(area),
+            Tool::Rectangle if big => Shape::Rectangle { rect: area, width },
+            Tool::Pencil => Shape::Ink { strokes: vec![points.iter().map(|&v| geom.to_pdf(v)).collect()], width },
+            Tool::Line | Tool::Arrow => Shape::Line {
+                from: geom.to_pdf(from),
+                to: geom.to_pdf(to),
+                width,
+                arrow: self.tool == Tool::Arrow,
+            },
+            Tool::Text | Tool::TextBox | Tool::Stamp if big => {
+                let frame = geom.rect_to_view(area);
+                let frame = Rect::from_min_max(
+                    rect.lerp_inside(vec2(frame.x0, frame.y0)),
+                    rect.lerp_inside(vec2(frame.x1, frame.y1)),
+                );
+                if !stopped {
+                    ui.painter().rect(frame, 0.0, p.accent.gamma_multiply(0.12), Stroke::new(1.0, p.accent), StrokeKind::Inside);
+                } else if self.tool == Tool::Text {
+                    app.engine.text(self.path.clone(), self.stamp, page, Some(area));
+                } else if self.tool == Tool::Stamp {
+                    self.add_stamp(app, page, area, color);
+                } else {
+                    let target = TextTarget::Box { page, rect: area };
+                    app.dialog = Some(Dialog::AnnotationText { target, text: String::new() });
+                }
+                return;
+            }
+            _ => return,
+        };
+        if stopped {
+            self.add(page, shape, color);
+        } else {
+            paint_annotation(ui.painter(), &Annotation { shape, color }, &geom, rect, scale);
+        }
+    }
+
+    fn add_stamp(&mut self, app: &mut App, page: usize, rect: geom::Rect, color: annot::Color) {
+        let text = app.settings.stamp.trim().to_owned();
+        if text.is_empty() {
+            app.toast("Écrivez d'abord le texte du tampon dans le ruban.", true);
+        } else {
+            self.add(page, Shape::Stamp { rect, text }, color);
+        }
+    }
+}
+
+fn paint_texture(painter: &Painter, texture: &TextureHandle, rect: Rect) {
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    painter.image(texture.id(), rect, uv, Color32::WHITE);
+}
+
+/// Aperçu d'une annotation avant que PDFium ne la dessine.
+fn paint_annotation(painter: &Painter, a: &Annotation, geom: &PageGeom, page: Rect, scale: f32) {
+    let [r, g, b] = a.color.map(|c| (c * 255.0).round() as u8);
+    let color = Color32::from_rgb(r, g, b);
+    let at = |p: [f32; 2]| {
+        let v = geom.to_view(p);
+        page.lerp_inside(vec2(v[0], v[1]))
+    };
+    let area = |r: &geom::Rect| Rect::from_two_pos(at([r.x0, r.y0]), at([r.x1, r.y1]));
+    let line = |width: f32| Stroke::new((width * scale).max(1.0), color);
+    match &a.shape {
+        Shape::Highlight(rect) => {
+            painter.rect_filled(area(rect), 0.0, Color32::from_rgba_unmultiplied(r, g, b, 110));
+        }
+        Shape::Rectangle { rect, width } => {
+            painter.rect_stroke(area(rect), 0.0, line(*width), StrokeKind::Inside);
+        }
+        Shape::Ink { strokes, width } => {
+            for stroke in strokes {
+                painter.add(Paint::line(stroke.iter().map(|&p| at(p)).collect(), line(*width)));
+            }
+        }
+        Shape::Line { from, to, width, arrow } => {
+            painter.line_segment([at(*from), at(*to)], line(*width));
+            if *arrow {
+                for end in annot::arrow_head(*from, *to, *width) {
+                    painter.line_segment([at(end), at(*to)], line(*width));
+                }
+            }
+        }
+        Shape::TextBox { rect, text, size } => {
+            let rect = area(rect);
+            painter.rect(rect, 0.0, Color32::WHITE, line(1.0), StrokeKind::Inside);
+            let font = FontId::proportional(size * scale);
+            let galley = painter.layout(text.clone(), font, Color32::BLACK, rect.width() - 8.0 * scale);
+            painter.galley(rect.min + Vec2::splat(4.0 * scale), galley, Color32::BLACK);
+        }
+        Shape::Stamp { rect, text } => {
+            let rect = area(rect);
+            painter.rect_stroke(rect, 0.0, line(2.0), StrokeKind::Inside);
+            let font = FontId::proportional(rect.height() * 0.5);
+            painter.text(rect.center(), Align2::CENTER_CENTER, text, font, color);
+        }
+        Shape::Note { at: p, .. } => {
+            painter.rect_filled(Rect::from_center_size(at(*p), Vec2::splat(18.0 * scale)), 1.0, color);
+        }
+    }
+}
+
+fn message(ui: &mut Ui, icon: &str, title: &str, detail: &str) {
+    ui.vertical_centered(|ui| {
+        let p = theme::palette(ui.ctx());
+        ui.add_space(ui.available_height() * 0.25);
+        ui.label(RichText::new(icon).size(46.0).color(p.muted));
+        ui.label(RichText::new(title).heading());
+        ui.label(RichText::new(detail).color(p.muted));
+        ui.add_space(8.0);
+    });
+}

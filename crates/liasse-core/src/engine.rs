@@ -629,7 +629,10 @@ impl PdfWorker {
             &transient
         };
         let page = doc.pages().get(key.page as PdfPageIndex)?;
-        let config = PdfRenderConfig::new().thumbnail(thumbs::SIZE as Pixels);
+        let (w, h) = (page.width().value.max(1.0), page.height().value.max(1.0));
+        let scale = thumbs::SIZE as f32 / w.max(h);
+        let side = |v: f32| (v * scale).round().max(1.0) as Pixels;
+        let config = PdfRenderConfig::new().set_fixed_size(side(w), side(h));
         let image = render(&page, config)?;
         Ok((DynamicImage::ImageRgba8(image).into_rgb8(), doc.pages().len() as u32))
     }

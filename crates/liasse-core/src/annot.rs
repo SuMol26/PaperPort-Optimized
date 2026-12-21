@@ -47,20 +47,27 @@ pub enum Edit {
     Move { index: usize, by: [f32; 2] },
 }
 
-/// Applique une modification à une page (à partir de 0).
-pub fn apply(path: &Path, page: usize, edit: &Edit) -> Result<Vec<u8>> {
+/// Applique des modifications, chacune à une page (à partir de 0).
+pub fn apply(path: &Path, edits: &[(usize, Edit)]) -> Result<Vec<u8>> {
     let mut doc = pages::open(path)?;
+    for (page, edit) in edits {
+        apply_one(&mut doc, *page, edit)?;
+    }
+    pages::to_bytes(&mut doc)
+}
+
+fn apply_one(doc: &mut Document, page: usize, edit: &Edit) -> Result<()> {
     let id = doc.page_iter().nth(page).with_context(|| format!("la page {} n'existe pas", page + 1))?;
     let mut list = doc
         .get_dictionary(id)?
-        .get_deref(b"Annots", &doc)
+        .get_deref(b"Annots", doc)
         .and_then(Object::as_array)
         .cloned()
         .unwrap_or_default();
     match edit {
         Edit::Add(annotation) => {
-            let rotation = rotation(&doc, id);
-            let dict = build(&mut doc, annotation, rotation, id);
+            let rotation = rotation(doc, id);
+            let dict = build(doc, annotation, rotation, id);
             list.push(doc.add_object(dict).into());
         }
         Edit::Delete(index) => {
@@ -84,12 +91,12 @@ pub fn apply(path: &Path, page: usize, edit: &Edit) -> Result<Vec<u8>> {
                 Object::Reference(id) => {
                     let id = *id;
                     let mut dict = doc.get_dictionary(id)?.clone();
-                    translate(&doc, &mut dict, *by);
+                    translate(doc, &mut dict, *by);
                     doc.objects.insert(id, Object::Dictionary(dict));
                 }
                 Object::Dictionary(dict) => {
                     let mut moved = dict.clone();
-                    translate(&doc, &mut moved, *by);
+                    translate(doc, &mut moved, *by);
                     *dict = moved;
                 }
                 _ => {}
@@ -97,7 +104,7 @@ pub fn apply(path: &Path, page: usize, edit: &Edit) -> Result<Vec<u8>> {
         }
     }
     doc.get_dictionary_mut(id)?.set("Annots", list);
-    pages::to_bytes(&mut doc)
+    Ok(())
 }
 
 fn rotation(doc: &Document, page: ObjectId) -> i64 {

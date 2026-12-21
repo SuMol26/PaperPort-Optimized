@@ -178,7 +178,7 @@ fn annotations_show_where_they_were_drawn_on_rotated_pages() {
             shape: Shape::Highlight(data.geom.rect_to_pdf(area)),
             color: [1.0, 1.0, 0.0],
         });
-        std::fs::write(&a, annot::apply(&a, 0, &edit).unwrap()).unwrap();
+        std::fs::write(&a, annot::apply(&a, &[(0, edit.clone())]).unwrap()).unwrap();
         let (image, data) = render(&a, 0, 400);
         let at = |x: f32, y: f32| {
             image.get_pixel((x * image.width() as f32) as u32, (y * image.height() as f32) as u32).0
@@ -208,7 +208,7 @@ fn every_annotation_can_be_added_moved_and_deleted() {
     let (blank, _) = render(&a, 1, 400);
     for shape in shapes {
         let edit = Edit::Add(Annotation { shape, color: [0.8, 0.1, 0.1] });
-        std::fs::write(&a, annot::apply(&a, 1, &edit).unwrap()).unwrap();
+        std::fs::write(&a, annot::apply(&a, &[(1, edit.clone())]).unwrap()).unwrap();
         let (now, _) = render(&a, 1, 400);
         assert_ne!(now, blank, "{edit:?} ne se voit pas");
     }
@@ -217,14 +217,14 @@ fn every_annotation_can_be_added_moved_and_deleted() {
     assert_eq!(before.annotations[4].contents, "Payé (été) \\ 20 €");
     for index in 0..count {
         let edit = Edit::Move { index, by: [10.0, -5.0] };
-        std::fs::write(&a, annot::apply(&a, 1, &edit).unwrap()).unwrap();
+        std::fs::write(&a, annot::apply(&a, &[(1, edit.clone())]).unwrap()).unwrap();
     }
     let (_, after) = render(&a, 1, 100);
     for (b, a) in before.annotations.iter().zip(&after.annotations) {
         assert!((a.rect.x0 - b.rect.x0 - 10.0).abs() < 0.01 && (a.rect.y0 - b.rect.y0 + 5.0).abs() < 0.01);
     }
     for _ in 0..count {
-        std::fs::write(&a, annot::apply(&a, 1, &Edit::Delete(0)).unwrap()).unwrap();
+        std::fs::write(&a, annot::apply(&a, &[(1, Edit::Delete(0))]).unwrap()).unwrap();
     }
     assert_eq!(render(&a, 1, 400).0, blank);
 }
@@ -326,7 +326,7 @@ fn thumbnails_come_back_from_the_cache() {
         })
     };
     let (first, pages) = fetch();
-    assert_eq!((first.height(), pages), (384, 3));
+    assert_eq!((first.width(), first.height(), pages), (256, 384, 3));
     // Le fichier n'est plus lisible : seule la version en cache peut répondre.
     std::fs::write(&a, b"").unwrap();
     assert_eq!(fetch().1, 3);
