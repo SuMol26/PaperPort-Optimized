@@ -1,0 +1,97 @@
+# Mesure la fluidité du programme livré comme la ressent la main : délai entre l'arrivée de
+# la souris sur un bouton et son changement à l'écran, puis retard de la fenêtre qu'on déplace.
+$ErrorActionPreference = 'Stop'
+Remove-Item Env:LIASSE_PDFIUM_DIR -ErrorAction Ignore
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+public static class Fluidite {
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, out Rect r);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr w, ref Point p);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr w);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
+
+    static string Resume(List<double> v) {
+        if (v.Count == 0) return "aucune mesure";
+        v.Sort();
+        return string.Format("{0:F0} ms (médiane), {1:F0} ms (pire sur {2})", v[v.Count / 2], v[v.Count - 1], v.Count);
+    }
+
+    public static void Place(IntPtr w) {
+        SetProcessDPIAware();
+        SetWindowPos(w, new IntPtr(-1), 20, 20, 900, 640, 0x40);
+        SetForegroundWindow(w);
+        Thread.Sleep(300);
+    }
+
+    public static string Survol(IntPtr w, int essais) {
+        var o = new Point(); ClientToScreen(w, ref o);
+        IntPtr dc = GetDC(IntPtr.Zero);
+        var delais = new List<double>();
+        int perdus = 0;
+        for (int i = 0; i < essais * 2; i++) {
+            uint avant = GetPixel(dc, o.X + 15, o.Y + 72);
+            var t = Stopwatch.StartNew();
+            // Premier bouton du ruban, puis le volet des dossiers.
+            if (i % 2 == 0) SetCursorPos(o.X + 30, o.Y + 72); else SetCursorPos(o.X + 60, o.Y + 420);
+            while (GetPixel(dc, o.X + 15, o.Y + 72) == avant && t.ElapsedMilliseconds < 1000) { }
+            if (t.ElapsedMilliseconds < 1000) delais.Add(t.Elapsed.TotalMilliseconds); else perdus++;
+            Thread.Sleep(37 + i % 7 * 5);
+        }
+        return Resume(delais) + (perdus > 0 ? ", " + perdus + " sans changement" : "");
+    }
+
+    public static string Deplacement(IntPtr w) {
+        Rect r; GetWindowRect(w, out r);
+        int x0 = r.L + 300, y0 = r.T + 12;
+        SetCursorPos(x0, y0); Thread.Sleep(200);
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(30);
+        var total = Stopwatch.StartNew();
+        var retards = new List<double>();
+        for (int i = 1; i <= 60; i++) {
+            int dx = (i <= 30 ? i : 60 - i) * 4;
+            SetCursorPos(x0 + dx, y0 + dx / 2);
+            var t = Stopwatch.StartNew();
+            Rect n;
+            do { GetWindowRect(w, out n); } while (Math.Abs(n.L - r.L - dx) > 1 && t.ElapsedMilliseconds < 500);
+            retards.Add(t.Elapsed.TotalMilliseconds);
+            Thread.Sleep(8);
+        }
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(300);
+        return Resume(retards);
+    }
+}
+'@
+
+$docs = (Resolve-Path essai/documents).Path
+$data = "$PWD/essai/reglages-fluidite"
+New-Item -ItemType Directory -Force $data | Out-Null
+$env:LIASSE_DATA_DIR = $data
+@{ roots = @(@{ path = $docs; color = 0 }); theme = 'Light' } | ConvertTo-Json -Depth 4 |
+    Set-Content -Encoding utf8NoBOM "$data/reglages.json"
+$app = Start-Process -FilePath 'paquet/Liasse/liasse.exe' -PassThru
+$clock = [Diagnostics.Stopwatch]::StartNew()
+while ($app.MainWindowHandle -eq 0 -and $clock.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 10; $app.Refresh() }
+$w = $app.MainWindowHandle
+[Fluidite]::Place($w)
+$lines = @("| Survol d'un bouton, pendant l'indexation | $([Fluidite]::Survol($w, 10)) |")
+Start-Sleep -Seconds 15
+$lines += "| Survol d'un bouton, au repos | $([Fluidite]::Survol($w, 30)) |"
+$lines += "| Retard de la fenêtre déplacée | $([Fluidite]::Deplacement($w)) |"
+$lines | ForEach-Object { Write-Host $_ }
+"`n### Fluidité (machine sans carte graphique)`n`n| Geste | Délai |`n|---|---|", $lines | Add-Content $env:GITHUB_STEP_SUMMARY
+$app.CloseMainWindow() | Out-Null
+if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }

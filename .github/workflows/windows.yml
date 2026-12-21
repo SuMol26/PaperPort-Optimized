@@ -65,6 +65,10 @@ jobs:
         shell: pwsh
         run: ./.github/lancement.ps1
 
+      - name: Fluidité
+        shell: pwsh
+        run: ./.github/fluidite.ps1
+
       - uses: actions/upload-artifact@v7
         with:
           name: Liasse-windows

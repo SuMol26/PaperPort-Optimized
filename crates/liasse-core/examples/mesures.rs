@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
 use liasse_core::index::Matching;
-use liasse_core::library::{self, Stamp};
+use liasse_core::library::{self, Change, History, NewFile, Stamp};
 use liasse_core::pages;
 use lopdf::{Document, Object, Stream, dictionary};
 
@@ -53,6 +53,27 @@ fn write_pdf(path: &Path, title: &str, pages: usize, seed: usize) {
     doc.trailer.set("Root", catalog);
     doc.compress();
     doc.save(path).expect("écriture du document");
+}
+
+/// Des pages A4 à 300 points par pouce, en niveaux de gris, comme un numériseur en produit.
+fn write_scan(path: &Path, pages: usize) {
+    let folder = path.with_extension("pages");
+    std::fs::create_dir_all(&folder).expect("dossier des pages");
+    let files: Vec<_> = (0..pages)
+        .map(|n| {
+            let mut state = n as u32 + 1;
+            let image = image::GrayImage::from_fn(2480, 3508, |x, y| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let ink = y % 60 < 26 && (x / 14 + y / 60 * 7) % 5 < 3;
+                image::Luma([if ink { 40 } else { 235 } + (state >> 28) as u8])
+            });
+            let file = folder.join(format!("{n}.jpg"));
+            image.save(&file).expect("écriture de l'image");
+            file
+        })
+        .collect();
+    let bytes = pages::stack(&files).expect("création de la pile");
+    std::fs::write(path, bytes).expect("écriture de la pile");
 }
 
 fn wait(engine: &Engine, mut done: impl FnMut(Event) -> bool) {
@@ -149,6 +170,32 @@ fn main() -> anyhow::Result<()> {
     }
     let ten: Vec<_> = items.iter().take(10).map(|i| i.path.clone()).collect();
     timed("Empiler 10 documents en un PDF", || pages::stack(&ten))?;
+
+    // Le trajet complet d'une pile de trois pages, écriture et corbeille comprises.
+    let desk = base.join("pile");
+    std::fs::create_dir_all(&desk)?;
+    let pile = desk.join("Pile.pdf");
+    write_scan(&pile, 3);
+    let mut history = History::new(base.join("annulation"))?;
+    if !cfg!(windows) {
+        history = history.without_trash();
+    }
+    let parts = timed("Séparer un document numérisé de 3 pages", || {
+        let create = pages::unstack(&pile)?
+            .into_iter()
+            .enumerate()
+            .map(|(i, bytes)| NewFile { folder: &desk, stem: format!("Pile {}", i + 1), bytes })
+            .collect();
+        history.change("Séparer", Change { replace: None, create, discard: std::slice::from_ref(&pile) })
+    })?;
+    timed("Recomposer ces 3 pages", || {
+        let bytes = pages::stack(&parts)?;
+        history.change(
+            "Empiler",
+            Change { replace: Some((&parts[0], &bytes)), create: vec![], discard: &parts[1..] },
+        )
+    })?;
+
     timed("Tourner une page dans un PDF de 1 000 pages", || pages::rotate(&big, &[10], 90))?;
     Ok(())
 }
