@@ -1418,8 +1418,15 @@ impl App {
                     }
                     self.thumbs.put(ctx, key, image, pages);
                 }
-                Event::Indexing { left } => self.indexing = left,
-                Event::Reading { left, ready } => self.reading = (left, ready),
+                // Ce qui vient d'être lu répond peut-être à la recherche affichée.
+                Event::Indexing { left } => {
+                    self.indexing = left;
+                    self.search_again();
+                }
+                Event::Reading { left, ready } => {
+                    self.reading = (left, ready);
+                    self.search_again();
+                }
                 Event::Search { query, hits } => {
                     if self.search.sent.as_ref().is_some_and(|q| q.text == query) {
                         match hits {
@@ -1600,6 +1607,12 @@ impl App {
             }
         });
         self.refresh();
+    }
+
+    fn search_again(&self) {
+        if let Some(query) = &self.search.sent {
+            self.engine.search(query.clone());
+        }
     }
 
     fn update_search(&mut self) {
