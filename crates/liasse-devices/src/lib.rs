@@ -12,12 +12,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use crate::windows::{net, ocr, paperport, preview, print, scan, shell};
+pub use crate::windows::{mail, net, ocr, paperport, preview, print, scan, shell};
 
 #[cfg(not(windows))]
 mod absent;
 #[cfg(not(windows))]
-pub use absent::{net, ocr, paperport, preview, print, scan, shell};
+pub use absent::{mail, net, ocr, paperport, preview, print, scan, shell};
 
 /// Dossier affiché par PaperPort.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +43,14 @@ fn ocr_language() -> String {
 pub fn read_image(image: image::RgbImage) -> anyhow::Result<Vec<Word>> {
     let work = std::thread::spawn(move || ocr::Reader::open()?.read(&image));
     work.join().unwrap_or_else(|_| anyhow::bail!("La lecture du texte a échoué."))
+}
+
+/// Courriel à préparer. Sans destinataire, la personne le choisira.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mail {
+    pub to: String,
+    pub subject: String,
+    pub body: String,
 }
 
 /// Mot lu sur une image.

@@ -16,6 +16,7 @@ use liasse_core::retouch::{self, Adjust, Op};
 use crate::app::{App, SCALES, text_style};
 use crate::command::Command;
 use crate::settings::{Profile, ThemeChoice};
+use crate::send::Recipient;
 use crate::theme;
 use crate::viewer::Zoom;
 
@@ -33,6 +34,8 @@ pub enum Dialog {
     /// Réglages de numérisation à garder.
     SaveProfile { name: String },
     SaveAs { paths: Vec<PathBuf>, export: Export },
+    /// Personnes à qui écrire en un clic, et celle en cours d'ajout.
+    Recipients { paths: Vec<PathBuf>, new: Recipient },
     /// Texte d'une note ou d'un cadre, avant de le poser.
     AnnotationText { target: TextTarget, text: String },
     EditAnnotation { page: usize, index: usize, annotation: Annotation },
@@ -159,6 +162,7 @@ impl App {
                 Dialog::Folders => self.folder_manager(ui),
                 Dialog::Options => self.options(ui),
                 Dialog::Capture => self.capture_assistant(ui),
+                Dialog::Recipients { ref paths, ref mut new } => self.recipients(ui, paths, new),
                 _ => body(ui, &mut dialog, &self.graphics, self.redraws.as_ref().map(|(_, times)| times.as_slice())),
             }
         });
@@ -220,6 +224,49 @@ impl App {
             if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
         })
         .inner
+    }
+
+    fn recipients(&mut self, ui: &mut egui::Ui, paths: &[PathBuf], new: &mut Recipient) -> Outcome {
+        ui.heading("Destinataires");
+        ui.label(if paths.is_empty() { "Choisissez un document, puis revenez ici pour l'envoyer en un clic." } else { "À qui envoyer ?" });
+        ui.add_space(4.0);
+        let (mut to, mut remove) = (None, None);
+        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+            for (i, person) in self.settings.recipients.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let text = egui::RichText::new(format!("{}  {}", ph::ENVELOPE_SIMPLE, person.label())).size(18.0);
+                    let button = egui::Button::new(text).min_size(egui::vec2(300.0, 40.0)).truncate();
+                    if ui.add_enabled(!paths.is_empty(), button).on_hover_text(&person.address).clicked() {
+                        to = Some(person.address.clone());
+                    }
+                    if ui.button(ph::X).on_hover_text("Retirer de cette liste").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+        });
+        if let Some(i) = remove {
+            self.settings.recipients.remove(i);
+        }
+        ui.add_space(6.0);
+        ui.label("Ajouter une personne");
+        ui.horizontal(|ui| {
+            let name = ui.add(egui::TextEdit::singleline(&mut new.name).hint_text("Nom").desired_width(110.0));
+            name.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Nom de la personne"));
+            let address = ui.add(egui::TextEdit::singleline(&mut new.address).hint_text("adresse@exemple.fr").desired_width(180.0));
+            address.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Adresse de courriel"));
+            if ui.add_enabled(new.valid(), egui::Button::new("Ajouter")).clicked() {
+                let mut added = std::mem::take(new);
+                added.address = added.address.trim().to_owned();
+                self.settings.recipients.push(added);
+            }
+        });
+        if let Some(to) = to {
+            self.email(paths.to_vec(), to);
+            return Outcome::Cancel;
+        }
+        ui.add_space(6.0);
+        if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
     }
 
     fn options(&mut self, ui: &mut egui::Ui) -> Outcome {
@@ -336,7 +383,7 @@ impl App {
                     viewer.go_to_page(number.saturating_sub(1));
                 }
             }
-            Dialog::Properties { .. } | Dialog::About | Dialog::Folders | Dialog::Options | Dialog::Capture => {}
+            Dialog::Properties { .. } | Dialog::About | Dialog::Folders | Dialog::Options | Dialog::Capture | Dialog::Recipients { .. } => {}
         }
     }
 }
@@ -398,6 +445,15 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
                     ui.selectable_value(&mut export.format, format, name);
                 }
             });
+            ui.horizontal(|ui| {
+                for (format, name) in [(Format::Word, "Word"), (Format::Excel, "Excel"), (Format::Text, "Texte"), (Format::Csv, "CSV")] {
+                    ui.selectable_value(&mut export.format, format, name);
+                }
+            });
+            if export.format.is_text() {
+                ui.label("Le texte et les tableaux sont repris, pas la mise en page exacte. Un scan est d'abord lu.");
+                return buttons(ui, "Choisir l'emplacement…", true);
+            }
             ui.label("Couleurs");
             ui.horizontal(|ui| {
                 for (ink, name) in [(Ink::Same, "Sans changement"), (Ink::Gray, "Niveaux de gris"), (Ink::BlackAndWhite, "Noir et blanc")] {
@@ -527,7 +583,7 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             buttons(ui, "Créer", !name.trim().is_empty())
         }
         // Traités par `App`, qui agit tout de suite.
-        Dialog::Folders | Dialog::Options | Dialog::Capture => Outcome::Cancel,
+        Dialog::Folders | Dialog::Options | Dialog::Capture | Dialog::Recipients { .. } => Outcome::Cancel,
         Dialog::About => {
             ui.heading("Liasse");
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));

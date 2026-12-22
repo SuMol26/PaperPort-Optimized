@@ -11,6 +11,7 @@
 
 pub mod annot;
 pub mod compose;
+pub mod convert;
 pub mod engine;
 pub mod export;
 pub mod geom;

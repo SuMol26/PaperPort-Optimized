@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use liasse_core::annot::{self, Align, Annotation, Edit, Map, Shape, Style};
 use liasse_core::engine::{Engine, Event, OpenError, PageKey, SearchQuery, Target, ThumbKey};
+use liasse_core::export::{Format, export_text};
 use liasse_core::geom::Rect;
 use liasse_core::index::Rules;
 use liasse_core::library::{History, Stamp};
@@ -707,4 +708,26 @@ fn words_read_on_a_scan_are_written_invisibly_in_their_place() {
     assert_eq!(text.trim(), "Facture d'électricité");
     // Rien ne se voit.
     assert!(engine.render(&path, stamp, 0, 400).unwrap().pixels().all(|p| p.0 == [255; 3]));
+}
+
+#[test]
+fn a_document_becomes_word_excel_and_text() {
+    let (dir, a, _) = setup();
+    sample(&a, &["Total 1 234,50", "deux"]);
+    let (_data, engine) = engine();
+    let sheets = engine.sheets(&a, Stamp::of(&a).unwrap()).unwrap();
+    let words: Vec<_> = sheets[0].words.iter().map(|w| w.text.as_str()).collect();
+    assert_eq!((words, sheets.len()), (vec!["Total", "1", "234,50"], 2));
+    let first = &sheets[0].words[0];
+    assert!((first.area.x0 - 20.0).abs() < 1.5 && (first.size - 12.0).abs() < 0.1, "{first:?}");
+    assert_eq!(export_text(&sheets, Format::Text).unwrap(), "\u{feff}Total 1 234,50\r\n\u{c}deux\r\n".as_bytes());
+    for format in [Format::Word, Format::Excel, Format::Csv] {
+        assert!(!export_text(&sheets, format).unwrap().is_empty());
+    }
+    // Une photo sans texte : une image dans Word, rien à mettre dans un tableur.
+    let photo = dir.path().join("photo.png");
+    image::RgbImage::from_pixel(300, 200, image::Rgb([90, 120, 30])).save(&photo).unwrap();
+    let sheets = engine.sheets(&photo, Stamp::of(&photo).unwrap()).unwrap();
+    assert!(sheets[0].picture.is_some() && export_text(&sheets, Format::Word).is_ok());
+    assert!(export_text(&sheets, Format::Excel).is_err());
 }

@@ -9,6 +9,7 @@ use liasse_devices::ScanSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::command::Command;
+use crate::send::Recipient;
 use crate::viewer::Zoom;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +174,10 @@ pub struct Settings {
     pub thumb_size: f32,
     pub pane: Pane,
     pub document_window: WindowSize,
+    /// Barre « Envoyer vers », en bas.
+    pub send_bar: bool,
+    pub programs: Vec<PathBuf>,
+    pub recipients: Vec<Recipient>,
     pub page_layout: PageLayout,
     /// Zoom d'un document qui s'ouvre.
     pub first_zoom: Zoom,
@@ -227,6 +232,9 @@ impl Default for Settings {
             thumb_size: 168.0,
             pane: Pane::Folders,
             document_window: WindowSize { size: [1000.0, 780.0], maximized: false },
+            send_bar: true,
+            programs: Vec::new(),
+            recipients: Vec::new(),
             page_layout: PageLayout::Continuous,
             first_zoom: Zoom::Width,
             scanner: None,

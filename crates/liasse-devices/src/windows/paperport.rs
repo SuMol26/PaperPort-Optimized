@@ -4,11 +4,11 @@ use std::path::PathBuf;
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
-    RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
 };
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{PCWSTR, PWSTR, w};
 
+use super::registry::text;
 use crate::PaperPortFolder;
 
 /// Une sous-clé `DesktopN` par dossier, avec son nom affiché et son chemin. La valeur
@@ -35,7 +35,7 @@ pub fn folders() -> Vec<PaperPortFolder> {
         names.push(String::from_utf16_lossy(&name[..length as usize]));
     }
     // « Desktop10 » vient après « Desktop9 ».
-    let order: Vec<u32> = text(key, "", w!("DesktopOrder"))
+    let order: Vec<u32> = text(key, "", "DesktopOrder")
         .map(|order| order.split(',').filter_map(|n| n.trim().parse().ok()).collect())
         .unwrap_or_default();
     names.sort_by_cached_key(|name| {
@@ -45,9 +45,9 @@ pub fn folders() -> Vec<PaperPortFolder> {
     let folders = names
         .iter()
         .filter_map(|desktop| {
-            let path = text(key, desktop, w!("Path")).filter(|p| !p.trim().is_empty())?;
+            let path = text(key, desktop, "Path").filter(|p| !p.trim().is_empty())?;
             let path = PathBuf::from(path.trim());
-            let name = text(key, desktop, w!("Name")).unwrap_or_default().trim().to_owned();
+            let name = text(key, desktop, "Name").unwrap_or_default().trim().to_owned();
             // Sans la barre finale, pour reconnaître un dossier déjà affiché.
             Some(PaperPortFolder { name, path: path.components().collect() })
         })
@@ -55,22 +55,6 @@ pub fn folders() -> Vec<PaperPortFolder> {
     // SAFETY : clé ouverte plus haut, plus utilisée ensuite.
     let _ = unsafe { RegCloseKey(key) };
     folders
-}
-
-fn text(key: HKEY, subkey: &str, value: PCWSTR) -> Option<String> {
-    let subkey = HSTRING::from(subkey);
-    let mut buffer = vec![0u16; 1024];
-    let mut size = (buffer.len() * 2) as u32;
-    // Les variables comme %USERPROFILE% sont remplacées par Windows.
-    let kinds = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
-    // SAFETY : `size` annonce la place disponible, en octets.
-    let status = unsafe {
-        RegGetValueW(key, &subkey, value, kinds, None, Some(buffer.as_mut_ptr().cast()), Some(&mut size))
-    };
-    (status == ERROR_SUCCESS).then(|| {
-        let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        String::from_utf16_lossy(&buffer[..end])
-    })
 }
 
 #[cfg(test)]

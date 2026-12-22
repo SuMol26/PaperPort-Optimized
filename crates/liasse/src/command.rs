@@ -134,6 +134,11 @@ pub enum Command {
     LayoutSingle,
     LayoutDouble,
     Marks,
+    Email,
+    EmailTo,
+    ToWord,
+    ToExcel,
+    SendBar,
 }
 
 pub struct Spec {
@@ -168,6 +173,11 @@ impl Command {
             LayoutContinuous => ("Pages à la suite", ph::ROWS, "Faire défiler toutes les pages", None),
             LayoutSingle => ("Une page", ph::FILE, "Une seule page à la fois ; la molette passe à la suivante", None),
             LayoutDouble => ("Deux pages", ph::BOOK_OPEN, "Deux pages côte à côte, comme un livre", None),
+            Email => ("Courriel", ph::ENVELOPE_SIMPLE, "Préparer un courriel avec ces documents en pièces jointes", Some((Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::M))),
+            EmailTo => ("Destinataires", ph::ADDRESS_BOOK, "Écrire en un clic aux personnes que vous choisissez", None),
+            ToWord => ("Convertir en Word", ph::FILE_DOC, "Créer un document Word modifiable, à côté de l'original", None),
+            ToExcel => ("Convertir en Excel", ph::FILE_XLS, "Créer un tableau Excel, à côté de l'original", None),
+            SendBar => ("Envoyer vers", ph::PAPER_PLANE_TILT, "Montrer ou cacher la barre « Envoyer vers », en bas de la fenêtre", None),
             Marks => ("Signets", ph::BOOKMARK_SIMPLE, "Montrer la table des signets à la place des pages, s'il y en a une", None),
             Refresh => ("Actualiser", ph::ARROWS_CLOCKWISE, "Relire les dossiers et mettre l'index à jour", Some((NONE, Key::F5))),
             ViewThumbnails => ("En vignettes", ph::SQUARES_FOUR, "Afficher les vignettes", None),
@@ -286,7 +296,7 @@ impl Command {
         let [r, g, b] = match self {
             NewFolder | AddRoot | Reveal | ToggleFolders | ManageFolders | Explorer | CopyTo | MoveTo | ToolHighlight | ToolNote => [0xFF, 0xC4, 0x3D],
             Quit | Close | ToolErase | ToolKeep | CleanEdges | Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
-            Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow | Update | PastePages | BlankPdf => [0x4F, 0xB8, 0x6B],
+            Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow | Update | PastePages | BlankPdf | ToExcel => [0x4F, 0xB8, 0x6B],
             ToolCrop | TrimMargins | FillHoles | Despeckle | Stack | Unstack | NumberPages | CopyPages | FourUp | ContactSheet | Compose | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
             Straighten | Undo | Redo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
             Retouch | Repair | Searchable | FolderNotes | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
@@ -359,13 +369,13 @@ pub struct TabSpec {
 /// Menu du bouton rond de PaperPort, en haut à gauche.
 pub const MAIN_MENU: &[&[Command]] = {
     use Command::*;
-    &[&[NewFolder, Open, Import, SaveAs], &[Print], &[Enlarge, ToggleTheme, Options, About], &[Quit]]
+    &[&[NewFolder, Open, Import, SaveAs], &[Print, Email], &[Enlarge, ToggleTheme, Options, About], &[Quit]]
 };
 
 /// Le même, dans la fenêtre d'un document. Rien n'y ferme toute l'application.
 pub const VIEWER_MENU: &[&[Command]] = {
     use Command::*;
-    &[&[Back, OpenExternal, OpenWith, SaveAs], &[Print], &[Enlarge, ToggleTheme, About], &[Close]]
+    &[&[Back, OpenExternal, OpenWith, SaveAs], &[Print, Email], &[Enlarge, ToggleTheme, About], &[Close]]
 };
 
 /// Accès rapide de la fenêtre d'image de PaperPort.
@@ -393,7 +403,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
                 &[One(ScanNow)],
                 &[One(ToggleFolders), One(ScanSettings), One(ShowPages), One(Find), One(Properties)],
                 &[Menu(View, &[ViewThumbnails, ViewDetails]), Menu(Arrange, ARRANGE)],
-                &[One(FolderBack), One(Refresh)],
+                &[One(FolderBack), One(Refresh), One(SendBar)],
                 &[One(Open), One(OpenExternal), One(OpenWith)],
                 &[One(Options), One(Enlarge)],
             ],
@@ -414,7 +424,9 @@ pub const DESKTOP_TABS: &[TabSpec] = {
                 &[One(Rename)],
                 &[One(CopyTo), One(MoveTo), One(Duplicate)],
                 &[One(Stack), One(Unstack), Menu(Compose, &[FourUp, ContactSheet])],
-                &[One(RotateLeft), One(RotateRight), One(Rotate180), One(ToPdf)],
+                &[One(RotateLeft), One(RotateRight), One(Rotate180)],
+                &[One(ToPdf), One(ToWord), One(ToExcel)],
+                &[One(Email), One(EmailTo)],
                 &[Menu(Retouch, RETOUCH)],
             ],
         },
@@ -444,7 +456,7 @@ pub const VIEWER_TABS: &[TabSpec] = {
         TabSpec {
             tab: Tab::PageEdit,
             name: "Édition",
-            groups: &[&[One(Undo), One(Redo)], &[One(CopyText), One(ToolText), One(Searchable)], &[One(Find)]],
+            groups: &[&[One(Undo), One(Redo)], &[One(CopyText), One(ToolText), One(Searchable)], &[One(ToWord), One(ToExcel), One(Email)], &[One(Find)]],
         },
         TabSpec {
             tab: Tab::PageView,

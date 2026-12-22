@@ -271,9 +271,9 @@ fn drag(ui: &Ui, response: &egui::Response, paths: Vec<PathBuf>, name: &str) {
 }
 
 const ITEM_MENU: [&[Command]; 5] = [
-    &[Command::Open, Command::OpenExternal, Command::Reveal, Command::SaveAs],
+    &[Command::Open, Command::OpenExternal, Command::Reveal, Command::SaveAs, Command::Email],
     &[Command::Copy, Command::Cut, Command::CopyTo, Command::MoveTo],
-    &[Command::Stack, Command::Unstack, Command::ToPdf],
+    &[Command::Stack, Command::Unstack, Command::ToPdf, Command::ToWord, Command::ToExcel],
     &[Command::RotateLeft, Command::RotateRight],
     &[Command::Rename, Command::Properties, Command::WindowsProperties, Command::Duplicate, Command::Delete],
 ];

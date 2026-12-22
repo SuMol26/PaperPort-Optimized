@@ -19,6 +19,7 @@ use liasse_devices::{Word, ocr};
 use pdfium_render::prelude::*;
 
 use crate::annot::Existing;
+use crate::convert::{self, Placed, Sheet};
 use crate::geom::{PageGeom, Rect};
 use crate::index::{Hit, Index, Record, Rules, Unread};
 use crate::library::{Kind, Stamp, walk};
@@ -124,6 +125,8 @@ enum Job {
     /// Première page approchée d'un document de bureautique.
     Preview { key: ThumbKey, pdf: Vec<u8> },
     Sizes { path: PathBuf, stamp: Stamp, reply: Sender<Result<Vec<[f32; 2]>>> },
+    /// Mots d'une page, avec leur place et leur style.
+    Placed { path: PathBuf, stamp: Stamp, page: usize, reply: Sender<Result<Vec<Placed>>> },
     Render { path: PathBuf, stamp: Stamp, page: usize, width: u32, notes: bool, reply: Sender<Result<RgbaImage>> },
 }
 
@@ -411,6 +414,39 @@ impl Engine {
         let (reply, answer) = crossbeam_channel::bounded(1);
         self.job(Job::Render { path: path.into(), stamp, page, width, notes, reply });
         Ok(DynamicImage::from(answer.recv()??).into_rgb8())
+    }
+
+    /// Contenu d'un document, pour en faire un fichier Word, Excel ou texte. Une page
+    /// numérisée est lue à cet instant si elle ne l'a pas encore été.
+    pub fn sheets(&self, path: &Path, stamp: Stamp) -> Result<Vec<Sheet>> {
+        let known: HashMap<usize, Vec<Word>> = self.scanned_words(path, stamp)?.into_iter().collect();
+        let image = Kind::of(path) == Kind::Image;
+        let sizes = self.sizes(path, stamp)?;
+        let mut sheets = Vec::new();
+        for (page, &size) in sizes.iter().enumerate() {
+            // Une photo n'a pas de taille à elle : celle d'une feuille.
+            let size = if image { size.map(|v| v * 595.0 / size[0].min(size[1])) } else { size };
+            let mut words = Vec::new();
+            if !image {
+                let (reply, answer) = crossbeam_channel::bounded(1);
+                self.job(Job::Placed { path: path.into(), stamp, page, reply });
+                words = answer.recv()??;
+            }
+            let mut picture = None;
+            if words.is_empty() {
+                let drawn = self.draw(path, stamp, page, (size[0] / 72.0 * 200.0) as u32, true)?;
+                let read = match known.get(&page) {
+                    Some(read) => read.clone(),
+                    None => liasse_devices::read_image(drawn.clone()).unwrap_or_default(),
+                };
+                words = convert::placed(&read, size);
+                if words.is_empty() {
+                    picture = Some(images::to_format(drawn.into(), image::ImageFormat::Jpeg)?);
+                }
+            }
+            sheets.push(Sheet { size, words, picture });
+        }
+        Ok(sheets)
     }
 
     /// Mots lus sur chaque page numérisée d'un document.
@@ -875,6 +911,9 @@ impl PdfWorker {
                 });
                 let _ = reply.send(sizes);
             }
+            Job::Placed { path, stamp, page, reply } => {
+                let _ = reply.send(guard(|| placed(&self.document(&path, stamp)?.pages().get(page as PdfPageIndex)?)));
+            }
             Job::Render { path, stamp, page, width, notes, reply } => {
                 let image = guard(|| {
                     let page = self.document(&path, stamp)?.pages().get(page as PdfPageIndex)?;
@@ -1159,6 +1198,48 @@ fn render(page: &PdfPage, config: PdfRenderConfig) -> Result<RgbaImage> {
 }
 
 /// `PdfPageText::all` suppose que la page commence en (0, 0) : faux dès qu'elle est recadrée.
+/// Mots d'une page dans l'ordre du fichier, avec leur place, leur taille et leur graisse.
+fn placed(page: &PdfPage) -> Result<Vec<Placed>> {
+    let geom = geometry(page)?;
+    let [w, h] = geom.display_size();
+    let text = page.text()?;
+    let mut words: Vec<Placed> = Vec::new();
+    let mut open = false;
+    for char in text.chars().iter() {
+        let Some(letter) = char.unicode_char().filter(|c| !c.is_whitespace() && !c.is_control()) else {
+            open = false;
+            continue;
+        };
+        let Ok(area) = char.loose_bounds() else { continue };
+        let area = geom.rect_to_view(rect(&area));
+        let area = Rect { x0: area.x0 * w, y0: area.y0 * h, x1: area.x1 * w, y1: area.y1 * h };
+        let size = char.scaled_font_size().value.abs();
+        // Des mots peuvent se suivre sans espace entre eux, mais plus loin ou plus bas.
+        let next = words.last_mut().filter(|last| {
+            let near = area.x0 - last.area.x1 < 0.25 * size && area.x1 > last.area.x0;
+            open && near && (area.y0 - last.area.y0).abs() < 0.5 * size
+        });
+        match next {
+            Some(word) => {
+                word.text.push(letter);
+                word.area = Rect::from_points(
+                    [word.area.x0.min(area.x0), word.area.y0.min(area.y0)],
+                    [word.area.x1.max(area.x1), word.area.y1.max(area.y1)],
+                );
+            }
+            None => {
+                let name = char.font_name().to_lowercase();
+                let bold = name.contains("bold") || name.contains("black") || char.font_is_bold_reenforced();
+                let italic = name.contains("italic") || name.contains("oblique") || char.font_is_italic();
+                let size = if size > 0.5 { size } else { area.height() };
+                words.push(Placed { text: letter.into(), area, size, bold, italic });
+            }
+        }
+        open = true;
+    }
+    Ok(words)
+}
+
 fn text_inside(text: &PdfPageText, area: Rect) -> String {
     text.inside_rect(PdfRect::new_from_values(area.y0, area.x0, area.y1, area.x1))
 }

@@ -6,6 +6,7 @@ mod desktop;
 mod devices;
 mod dialog;
 mod scan;
+mod send;
 mod settings;
 mod theme;
 mod update;

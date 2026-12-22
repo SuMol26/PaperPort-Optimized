@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use egui::{Align, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui, ViewportBuilder, ViewportCommand, ViewportId};
+use egui::{Align, ColorImage, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui, ViewportBuilder, ViewportCommand, ViewportId};
 use egui_phosphor::regular as ph;
 use liasse_core::export::{self, Export};
 use liasse_core::{annot, compose};
@@ -16,7 +16,7 @@ use liasse_core::index::{FIELDS, Hit, Rules};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
 use liasse_core::pages::{self, Info};
 use liasse_core::retouch::Op;
-use liasse_devices::{PaperPortFolder, paperport, shell};
+use liasse_devices::{Mail, PaperPortFolder, paperport, shell};
 
 use crate::command::{Command, DESKTOP_TABS, Entry, MAIN_MENU, Tab, TabSpec, VIEWER_MENU, VIEWER_QUICK, VIEWER_TABS};
 use crate::desktop::Desktop;
@@ -24,6 +24,7 @@ use crate::dialog::{Adjusting, Dialog, TextTarget};
 use crate::scan::{Listing, Request, Scanner};
 use crate::devices::{Capture, News, Scanners};
 use crate::settings::{PageLayout, Pane, QUICK, Root, Settings, SortBy, ThemeChoice, ViewMode, paperport_folder};
+use crate::send::{Icons, Recipient, Target};
 use crate::theme;
 use crate::viewer::{Tool, Viewer, Zoom};
 use crate::widgets::{ThumbStore, app_icon, main_menu_button, menu_choice, menu_item, quick_button, ribbon_button, ribbon_menu};
@@ -41,6 +42,9 @@ pub struct Done {
     pub moved: Vec<(PathBuf, PathBuf)>,
     /// L'ordre des pages a changé : les rendus gardés ne valent plus rien.
     pub pages_changed: bool,
+    /// Fichiers à ouvrir ensuite, avec ce programme ou celui que Windows leur associe.
+    pub open: Vec<PathBuf>,
+    pub program: Option<PathBuf>,
 }
 
 enum Message {
@@ -52,6 +56,9 @@ enum Message {
     CopiedPages(ViewportId, Result<Vec<u8>, String>),
     Device(News),
     Update(crate::update::News),
+    Icons(Vec<(Target, ColorImage)>),
+    /// La messagerie a refusé ces documents.
+    MailFailed(Mail, Vec<PathBuf>),
 }
 
 /// Boîte aux lettres des autres fils : chaque message réveille l'interface.
@@ -65,6 +72,14 @@ impl Post {
     fn send(&self, message: Message) {
         let _ = self.outbox.send(message);
         self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    pub fn icons(&self, found: Vec<(Target, ColorImage)>) {
+        self.send(Message::Icons(found));
+    }
+
+    pub fn mail_failed(&self, mail: Mail, paths: Vec<PathBuf>) {
+        self.send(Message::MailFailed(mail, paths));
     }
 
     pub fn update(&self, news: crate::update::News) {
@@ -99,6 +114,7 @@ enum Picked {
     CopyTo(Vec<PathBuf>, PathBuf),
     MoveTo(Vec<PathBuf>, PathBuf),
     SaveAs(Vec<PathBuf>, Export, PathBuf),
+    Program(PathBuf),
     /// Propriétés ajoutées au document, pour la fenêtre « Propriétés ».
     Custom(Vec<(String, String)>),
     /// Page réduite, pour l'aperçu des réglages.
@@ -166,6 +182,7 @@ pub struct App {
     wanted: Vec<ThumbKey>,
     pub search: SearchState,
     pub dialog: Option<Dialog>,
+    pub icons: Icons,
     pub tab: Tab,
     history: Arc<Mutex<History>>,
     undo_label: Option<String>,
@@ -249,6 +266,7 @@ impl App {
             handle: 0,
             wanted: Vec::new(),
             search: SearchState::default(),
+            icons: Icons::default(),
             dialog: None,
             tab: Tab::Desktop,
             history: Arc::new(Mutex::new(history)),
@@ -400,7 +418,7 @@ impl App {
         }
     }
 
-    fn open_external(&mut self, path: &Path) {
+    pub fn open_external(&mut self, path: &Path) {
         if let Err(e) = open::that_detached(path) {
             self.toast(format!("Aucun programme n'a pu ouvrir ce fichier : {e}"), true);
         }
@@ -484,6 +502,9 @@ impl App {
             Undo => self.undo_label.is_some() && self.busy.is_none(),
             Redo => self.redo_label.is_some() && self.busy.is_none(),
             SaveAs => settled && !targets.is_empty() && kinds.iter().all(|k| k.viewable()),
+            Email | EmailTo => !targets.is_empty(),
+            ToWord | ToExcel => settled && !targets.is_empty(),
+            SendBar => true,
             Repair | Searchable => settled && one_pdf,
             WindowsProperties => one || (self.viewer.is_none() && targets.is_empty() && self.desktop.folder.is_some()),
             FolderNotes => self.viewer.is_none() && self.desktop.folder.is_some(),
@@ -542,6 +563,7 @@ impl App {
             Command::LayoutSingle => self.settings.page_layout == PageLayout::Single,
             Command::LayoutDouble => self.settings.page_layout == PageLayout::Double,
             Command::Marks => self.viewer.as_ref().is_some_and(|v| v.show_marks),
+            Command::SendBar => self.settings.send_bar,
             Command::HideAnnotations => self.viewer.as_ref().is_some_and(|v| v.hide_notes),
             _ => self
                 .viewer
@@ -697,6 +719,11 @@ impl App {
                 self.dialog = Some(Dialog::SaveAs { paths: targets, export });
             }
             Repair => self.repair(targets[0].clone()),
+            Email => self.email(targets, String::new()),
+            EmailTo => self.dialog = Some(Dialog::Recipients { paths: targets, new: Recipient::default() }),
+            ToWord => self.convert(targets, export::Format::Word),
+            ToExcel => self.convert(targets, export::Format::Excel),
+            SendBar => self.settings.send_bar = !self.settings.send_bar,
             Searchable => self.make_searchable(targets[0].clone()),
             WindowsProperties => {
                 let path = targets.first().or(self.desktop.folder.as_ref()).cloned();
@@ -1176,6 +1203,15 @@ impl App {
         });
     }
 
+    /// Programme à ajouter à la barre « Envoyer vers ».
+    pub fn add_program(&self) {
+        self.pick(|| {
+            let start = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_default();
+            let dialog = rfd::FileDialog::new().set_title("Choisir un programme").set_directory(start);
+            dialog.add_filter("Programmes", &["exe"]).pick_file().map(Picked::Program)
+        });
+    }
+
     /// Demande où enregistrer, avant `save_as`.
     pub fn choose_place(&mut self, paths: Vec<PathBuf>, export: Export) {
         self.pick(move || {
@@ -1211,6 +1247,8 @@ impl App {
                 let contents = if export.format == export::Format::Pdf && export.ink == export::Ink::Same {
                     // Rien à redessiner : le texte reste du texte.
                     vec![if Kind::of(path) == Kind::Pdf { std::fs::read(path)? } else { pages::image_to_pdf(path)? }]
+                } else if export.format.is_text() {
+                    vec![export::export_text(&engine.sheets(path, stamp)?, export.format)?]
                 } else {
                     let sizes = engine.sizes(path, stamp)?;
                     export::export(sizes.len(), export, |page| {
@@ -1511,6 +1549,12 @@ impl App {
                                 adjusting.sample = Some(image);
                             }
                         }
+                        Picked::Program(path) => {
+                            if !self.settings.programs.contains(&path) {
+                                self.settings.programs.push(path);
+                                self.icons.ask_again();
+                            }
+                        }
                         Picked::SaveAs(paths, export, place) => self.save_as(paths, export, place),
                         Picked::Custom(found) => {
                             let window = self.windows.iter_mut().find(|w| w.id == window);
@@ -1541,6 +1585,8 @@ impl App {
                     }
                 }
                 Message::Update(news) => self.update_news(news),
+                Message::Icons(found) => self.icons.receive(ctx, found),
+                Message::MailFailed(mail, paths) => self.email_by_hand(&mail, &paths),
             }
             self.active = ViewportId::ROOT;
         }
@@ -1571,6 +1617,17 @@ impl App {
         }
         if let Some(message) = done.message.take() {
             self.toast(message, false);
+        }
+        // Les essais n'ouvrent aucun autre programme.
+        for path in std::mem::take(&mut done.open).into_iter().filter(|_| !cfg!(test)) {
+            match &done.program {
+                Some(program) => {
+                    if let Err(e) = std::process::Command::new(program).arg(&path).spawn() {
+                        self.toast(format!("Impossible d'ouvrir ce programme : {e}"), true);
+                    }
+                }
+                None => self.open_external(&path),
+            }
         }
         if !done.select.is_empty() {
             self.desktop.select_later(std::mem::take(&mut done.select));
@@ -1992,16 +2049,19 @@ impl App {
         let p = theme::palette(ctx);
         let mut closed = None;
         egui::Area::new(egui::Id::unique("messages"))
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -42.0])
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, if self.settings.send_bar { -104.0 } else { -42.0 }])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 for (i, toast) in self.toasts.iter().enumerate().filter(|(_, t)| here(t)) {
                     let frame = Frame::popup(ui.style()).fill(if toast.error { p.raised } else { p.text });
                     frame.show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.set_max_width(520.0_f32.min(ui.ctx().content_rect().width() - 40.0));
+                            let width = 520.0_f32.min(ui.ctx().content_rect().width() - 40.0);
                             let color = if toast.error { p.error } else { p.panel };
-                            ui.label(RichText::new(&toast.text).color(color));
+                            ui.scope(|ui| {
+                                ui.set_max_width(width - 40.0);
+                                ui.add(egui::Label::new(RichText::new(&toast.text).color(color)).wrap());
+                            });
                             if toast.error && ui.small_button(ph::X).clicked() {
                                 closed = Some(i);
                             }
@@ -2146,6 +2206,9 @@ impl App {
         }
         let low = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(12, 4));
         Panel::bottom("etat").frame(low).show(ui, |ui| self.status(ui));
+        if self.settings.send_bar {
+            Panel::bottom("envoi").frame(low).show(ui, |ui| self.send_bar(ui));
+        }
         content(self, ui);
         self.show_dialog(&ctx);
         self.show_toasts(&ctx);

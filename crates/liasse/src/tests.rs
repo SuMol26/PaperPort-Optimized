@@ -715,3 +715,25 @@ fn an_annotation_is_changed_copied_and_hidden() {
     s.click("Masquer");
     assert!(s.viewer().unwrap().hide_notes);
 }
+
+#[test]
+fn a_document_is_sent_to_word_and_undone() {
+    let mut s = Session::start();
+    std::fs::write(s.docs.join("alpha.docx"), b"deja la").unwrap();
+    s.click("alpha");
+    s.click("Objet");
+    s.click("Convertir en Word");
+    s.idle();
+    // Le nom est pris : ce fichier-là n'est pas touché.
+    let word = s.until_file("alpha (2).docx");
+    assert!(std::fs::metadata(&word).unwrap().len() > 1000);
+    assert_eq!(std::fs::read(s.docs.join("alpha.docx")).unwrap(), b"deja la");
+    s.click("beta");
+    s.click("Envoyer vers Excel");
+    s.idle();
+    let excel = s.until_file("beta.xlsx");
+    s.ui.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    s.ui.run_steps(2);
+    s.idle();
+    assert!(word.exists() && !excel.exists());
+}

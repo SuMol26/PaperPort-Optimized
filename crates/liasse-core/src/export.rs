@@ -2,14 +2,15 @@
 
 use std::io::Cursor;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use image::{DynamicImage, GrayImage, ImageFormat, RgbImage};
 use tiff::encoder::colortype::{Gray8, RGB8};
 use tiff::encoder::{Compression, Rational, TiffEncoder};
 use tiff::tags::ResolutionUnit;
 
 use crate::retouch::{self, Op};
-use crate::{images, pages};
+use crate::convert::Sheet;
+use crate::{convert, images, pages};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Format {
@@ -19,6 +20,10 @@ pub enum Format {
     Png,
     Tiff,
     Bmp,
+    Word,
+    Excel,
+    Text,
+    Csv,
 }
 
 impl Format {
@@ -41,12 +46,21 @@ impl Format {
             Self::Png => "png",
             Self::Tiff => "tif",
             Self::Bmp => "bmp",
+            Self::Word => "docx",
+            Self::Excel => "xlsx",
+            Self::Text => "txt",
+            Self::Csv => "csv",
         }
+    }
+
+    /// Le texte du document, et non l'image de ses pages.
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::Word | Self::Excel | Self::Text | Self::Csv)
     }
 
     /// Un seul fichier contient toutes les pages.
     pub fn holds_pages(self) -> bool {
-        matches!(self, Self::Pdf | Self::Tiff)
+        matches!(self, Self::Pdf | Self::Tiff) || self.is_text()
     }
 }
 
@@ -70,6 +84,18 @@ pub struct Export {
 impl Default for Export {
     fn default() -> Self {
         Self { format: Format::default(), ink: Ink::default(), resolution: 200, quality: 88 }
+    }
+}
+
+/// Le document sous l'un des formats de texte.
+pub fn export_text(sheets: &[Sheet], format: Format) -> Result<Vec<u8>> {
+    let empty = sheets.iter().all(|s| s.words.is_empty());
+    ensure!(!empty || format == Format::Word, "Aucun texte n'a été trouvé dans ce document.");
+    match format {
+        Format::Word => convert::docx(sheets),
+        Format::Excel => convert::xlsx(sheets),
+        Format::Csv => Ok(convert::csv(sheets)),
+        _ => Ok(convert::plain(sheets)),
     }
 }
 
@@ -106,6 +132,7 @@ pub fn export(count: usize, export: Export, mut render: impl FnMut(usize) -> Res
             .collect(),
         Format::Png => (0..count).map(|n| images::to_format(page(n)?, ImageFormat::Png)).collect(),
         Format::Bmp => (0..count).map(|n| images::to_format(page(n)?, ImageFormat::Bmp)).collect(),
+        _ => bail!("Ce format garde le texte, pas l'image des pages."),
     }
 }
 
