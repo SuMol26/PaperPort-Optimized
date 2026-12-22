@@ -684,6 +684,8 @@ impl Viewer {
             }
             self.set_offset = Some(vec2(self.offset.x, top));
             self.current = page;
+            // Le volet et le numéro de page sont dessinés avant la page.
+            ui.ctx().request_repaint();
         }
 
         let mut area = ScrollArea::both().id_salt("toile").auto_shrink(false);
@@ -702,6 +704,7 @@ impl Viewer {
             if !row.contains(&self.current) && self.set_offset.is_none() {
                 self.current = row.start;
                 self.strip_to = Some(row.start);
+                ui.ctx().request_repaint();
             }
             let limit = ui.input(|i| i.max_texture_side).min(6000) as f32;
             let settled = now - self.scale_since > 0.12 || self.pages.is_empty();

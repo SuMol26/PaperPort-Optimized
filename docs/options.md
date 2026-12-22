@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **86 faites, 22 en partie, 25 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **87 faites, 22 en partie, 24 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -31,7 +31,7 @@ pour les options absentes de l'édition SE.
 | Raccourcis clavier personnalisables, et reprise de ceux de PaperPort | ⬜ |  |
 | Thèmes de couleurs supplémentaires | ⬜ |  |
 | Bureau en deux parties, espaces de travail et signets | ⬜ | Édition Professional |
-| Aide intégrée et guides | ⬜ |  |
+| Aide intégrée et guides | ✅ | F1 : gestes courants expliqués, et recherche d'un bouton par son usage |
 
 ## Dossiers
 

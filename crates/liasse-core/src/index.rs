@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use liasse_devices::Word;
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 use crate::library::{Item, Stamp, name_of};
+use crate::naming::Day;
 use crate::{naming, words};
 
 /// Ce qu'on retient d'un document.
@@ -73,6 +75,16 @@ impl Rules {
     }
 }
 
+/// Groupes de documents qui se ressemblent.
+#[derive(Debug, Default, PartialEq)]
+pub struct Alike {
+    pub sizes: Vec<Vec<PathBuf>>,
+    pub texts: Vec<Vec<PathBuf>>,
+}
+
+/// Lettres et chiffres qu'il faut pour comparer deux textes.
+const SAME_TEXT: usize = 200;
+
 pub struct Index {
     db: Connection,
 }
@@ -94,11 +106,25 @@ impl Index {
                 item INTEGER NOT NULL, page INTEGER NOT NULL, PRIMARY KEY(item, page)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS words(
                 item INTEGER NOT NULL, page INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(item, page));
+             CREATE TABLE IF NOT EXISTS due(item INTEGER PRIMARY KEY, year INTEGER, month INTEGER, day INTEGER);
              CREATE VIRTUAL TABLE temp.vocabulary USING fts5vocab(main, fts, row);",
         )?;
         // Un index d'avant la lecture des scans ne sait pas quelles pages sont à lire : tout relire.
         if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < 1 {
             db.execute_batch("BEGIN; UPDATE item SET mtime=-1; PRAGMA user_version=1; COMMIT;")?;
+        }
+        if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < 2 {
+            // Les échéances des documents déjà lus.
+            let tx = db.unchecked_transaction()?;
+            {
+                let mut texts = tx.prepare("SELECT rowid, body FROM fts")?;
+                let mut texts = texts.query([])?;
+                while let Some(row) = texts.next()? {
+                    remember_due(&tx, row.get(0)?, &row.get::<_, String>(1)?)?;
+                }
+            }
+            tx.pragma_update(None, "user_version", 2)?;
+            tx.commit()?;
         }
         Ok(Self { db })
     }
@@ -121,6 +147,7 @@ impl Index {
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![id, name_of(path), r.title, r.author, r.subject, r.keywords, r.notes, r.body],
         )?;
+        remember_due(&tx, id, &r.body)?;
         tx.commit()?;
         Ok(())
     }
@@ -187,10 +214,9 @@ impl Index {
                 "INSERT OR REPLACE INTO words(item, page, data) VALUES(?1,?2,?3)",
                 params![id, number, words::encode(found)],
             )?;
-            tx.execute(
-                "UPDATE fts SET body = body || char(10) || ?2 WHERE rowid=?1",
-                params![id, words::text(found, None)],
-            )?;
+            let text = words::text(found, None);
+            tx.execute("UPDATE fts SET body = body || char(10) || ?2 WHERE rowid=?1", params![id, text])?;
+            remember_due(&tx, id, &text)?;
         }
         tx.commit()?;
         Ok(())
@@ -213,6 +239,41 @@ impl Index {
         let mut rows = self.db.prepare_cached("SELECT page, data FROM words WHERE item=?1 ORDER BY page")?;
         let rows = rows.query_map([item], |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, String>(1)?)))?;
         rows.map(|row| row.map(|(page, data)| (page, words::decode(&data))).map_err(Into::into)).collect()
+    }
+
+    /// Documents à payer ou à renvoyer entre deux dates, les plus pressés d'abord.
+    pub fn dues(&self, scope: &[PathBuf], from: Day, to: Day) -> Result<Vec<(PathBuf, Day)>> {
+        let mut rows = self.db.prepare("SELECT path, year, month, day FROM due JOIN item ON item.id=due.item")?;
+        let rows = rows.query_map([], |r| {
+            Ok((PathBuf::from(r.get::<_, String>(0)?), Day { year: r.get(1)?, month: r.get(2)?, day: r.get(3)? }))
+        })?;
+        let mut found: Vec<_> = rows.collect::<Result<_, _>>()?;
+        found.retain(|(path, day)| (from..=to).contains(day) && scope.iter().any(|root| path.starts_with(root)));
+        found.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        Ok(found)
+    }
+
+    /// Documents de même taille, et documents qui disent la même chose. Le reste est à vérifier
+    /// sur les fichiers.
+    pub fn alike(&self, scope: &[PathBuf]) -> Result<Alike> {
+        let mut rows = self.db.prepare("SELECT path, size, body FROM item JOIN fts ON fts.rowid=item.id ORDER BY path")?;
+        let mut rows = rows.query([])?;
+        let (mut sizes, mut texts) = (HashMap::<i64, Vec<PathBuf>>::new(), HashMap::<_, Vec<PathBuf>>::new());
+        while let Some(row) = rows.next()? {
+            let path = PathBuf::from(row.get::<_, String>(0)?);
+            if !scope.iter().any(|root| path.starts_with(root)) {
+                continue;
+            }
+            let body: String = row.get(2)?;
+            // Trop court, un texte se répète sans que les documents soient les mêmes.
+            let letters: String = body.chars().filter(|c| c.is_alphanumeric()).collect();
+            if letters.len() >= SAME_TEXT {
+                texts.entry(Sha256::digest(&letters)).or_default().push(path.clone());
+            }
+            sizes.entry(row.get(1)?).or_default().push(path);
+        }
+        let several = |groups: Vec<Vec<PathBuf>>| groups.into_iter().filter(|g| g.len() > 1).collect();
+        Ok(Alike { sizes: several(sizes.into_values().collect()), texts: several(texts.into_values().collect()) })
     }
 
     pub fn len(&self) -> Result<usize> {
@@ -328,6 +389,15 @@ fn forget(db: &Connection, id: i64) -> Result<()> {
     db.execute("DELETE FROM fts WHERE rowid=?1", [id])?;
     db.execute("DELETE FROM unread WHERE item=?1", [id])?;
     db.execute("DELETE FROM words WHERE item=?1", [id])?;
+    db.execute("DELETE FROM due WHERE item=?1", [id])?;
+    Ok(())
+}
+
+/// Garde l'échéance écrite dans un texte. La première trouvée dans un document compte.
+fn remember_due(db: &Connection, id: i64, text: &str) -> Result<()> {
+    if let Some(day) = naming::due(text) {
+        db.execute("INSERT OR IGNORE INTO due VALUES(?1,?2,?3,?4)", params![id, day.year, day.month, day.day])?;
+    }
     Ok(())
 }
 
@@ -444,6 +514,27 @@ mod tests {
         assert_eq!(find("eletricite", near), "Orange.pdf");
         assert_eq!(find("ornage", near), "Orange.pdf fruit.pdf");
         assert_eq!(find("1201", near), "");
+    }
+
+    #[test]
+    fn dates_to_pay_are_kept_and_twins_are_grouped() {
+        let (_dir, mut index, root) = setup();
+        let long = "Facture d'électricité, à payer avant le 15 janvier 2027. ".repeat(6);
+        let stamp = |size| Stamp { mtime: 1, size };
+        index.put(&root.join("a.pdf"), stamp(10), &record(&long)).unwrap();
+        index.put(&root.join("b.pdf"), stamp(12), &record(&long.replace("avant ", "avant\n"))).unwrap();
+        index.put(&root.join("c.pdf"), stamp(10), &record("bonjour")).unwrap();
+        let day = |year, month, day| Day { year, month, day };
+        let scope = [root.clone()];
+        let dues = |from, to| index.dues(&scope, from, to).unwrap().len();
+        assert_eq!(dues(day(2027, 1, 1), day(2027, 1, 15)), 2);
+        assert_eq!(dues(day(2027, 1, 16), day(2027, 2, 1)), 0);
+        let alike = index.alike(&scope).unwrap();
+        assert_eq!(alike.sizes, [[root.join("a.pdf"), root.join("c.pdf")]]);
+        assert_eq!(alike.texts, [[root.join("a.pdf"), root.join("b.pdf")]]);
+        // Un document qui change perd son ancienne échéance.
+        index.put(&root.join("a.pdf"), stamp(11), &record("payé")).unwrap();
+        assert_eq!(index.dues(&scope, day(2027, 1, 1), day(2027, 1, 15)).unwrap().len(), 1);
     }
 
     #[test]

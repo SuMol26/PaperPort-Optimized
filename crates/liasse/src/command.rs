@@ -123,6 +123,11 @@ pub enum Command {
     SaveAs,
     Repair,
     Password,
+    Dues,
+    Remind,
+    Duplicates,
+    Simple,
+    Help,
     WindowsProperties,
     FolderNotes,
     Searchable,
@@ -163,6 +168,11 @@ impl Command {
             Redo => ("Rétablir", ph::ARROW_CLOCKWISE, "Refaire l'opération annulée", Some((CTRL, Key::Y))),
             SaveAs => ("Enregistrer sous…", ph::FLOPPY_DISK, "Enregistrer en PDF, JPEG, PNG, TIFF ou BMP, avec le choix des couleurs et de la résolution", Some((Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S))),
             Password => ("Mot de passe", ph::LOCK_KEY, "Protéger ce PDF par un mot de passe, ou le retirer", None),
+            Dues => ("Échéances", ph::CALENDAR_CHECK, "Ce qui est à payer ou à renvoyer, et vos rappels", None),
+            Remind => ("Rappel", ph::BELL, "Poser une date à ne pas oublier sur ce document", None),
+            Duplicates => ("Doublons", ph::CARDS, "Trouver les documents présents plusieurs fois", None),
+            Simple => ("Mode simplifié", ph::HAND_TAP, "Ne garder que quelques très gros boutons", None),
+            Help => ("Aide", ph::QUESTION, "Expliquer les gestes courants, et trouver un bouton", Some((NONE, Key::F1))),
             Repair => ("Réparer un PDF", ph::WRENCH, "Réécrire un PDF abîmé avec tout ce qui peut y être retrouvé", None),
             WindowsProperties => ("Propriétés Windows", ph::WINDOWS_LOGO, "Taille, dates, partage et droits, dans la fenêtre de Windows", None),
             FolderNotes => ("Notes du dossier", ph::NOTEPAD, "Titre, auteur, sujet et mots-clés donnés à tout ce qui arrive dans ce dossier", None),
@@ -296,12 +306,12 @@ impl Command {
     pub fn tint(self) -> Color32 {
         use Command::*;
         let [r, g, b] = match self {
-            NewFolder | AddRoot | Reveal | ToggleFolders | ManageFolders | Explorer | CopyTo | MoveTo | ToolHighlight | ToolNote => [0xFF, 0xC4, 0x3D],
+            Dues | Remind | NewFolder | AddRoot | Reveal | ToggleFolders | ManageFolders | Explorer | CopyTo | MoveTo | ToolHighlight | ToolNote => [0xFF, 0xC4, 0x3D],
             Quit | Close | ToolErase | ToolKeep | CleanEdges | Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
             Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow | Update | PastePages | BlankPdf | ToExcel => [0x4F, 0xB8, 0x6B],
             ToolCrop | TrimMargins | FillHoles | Despeckle | Stack | Unstack | NumberPages | CopyPages | FourUp | ContactSheet | Compose | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
             Straighten | Undo | Redo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
-            Retouch | Repair | Password | Searchable | FolderNotes | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
+            Retouch | Repair | Password | Duplicates | Searchable | FolderNotes | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
             _ => [0x6F, 0xAE, 0xF0],
         };
         Color32::from_rgb(r, g, b)
@@ -371,13 +381,13 @@ pub struct TabSpec {
 /// Menu du bouton rond de PaperPort, en haut à gauche.
 pub const MAIN_MENU: &[&[Command]] = {
     use Command::*;
-    &[&[NewFolder, Open, Import, SaveAs], &[Print, Email], &[Enlarge, ToggleTheme, Options, About], &[Quit]]
+    &[&[NewFolder, Open, Import, SaveAs], &[Print, Email], &[Simple, Enlarge, ToggleTheme, Options], &[Help, About], &[Quit]]
 };
 
 /// Le même, dans la fenêtre d'un document. Rien n'y ferme toute l'application.
 pub const VIEWER_MENU: &[&[Command]] = {
     use Command::*;
-    &[&[Back, OpenExternal, OpenWith, SaveAs], &[Print, Email], &[Enlarge, ToggleTheme, About], &[Close]]
+    &[&[Back, OpenExternal, OpenWith, SaveAs], &[Print, Email], &[Simple, Enlarge, ToggleTheme], &[Help, About], &[Close]]
 };
 
 /// Accès rapide de la fenêtre d'image de PaperPort.
@@ -435,9 +445,9 @@ pub const DESKTOP_TABS: &[TabSpec] = {
         TabSpec {
             tab: Tab::Tools,
             name: "Outils",
-            groups: &[&[One(ManageFolders), One(NewFolder), One(FolderNotes)], &[One(BlankPdf), One(Searchable), One(Repair), One(Password)], &[One(Explorer), One(Reveal), One(WindowsProperties)]],
+            groups: &[&[One(ManageFolders), One(NewFolder), One(FolderNotes)], &[One(BlankPdf), One(Searchable), One(Repair), One(Password)], &[One(Dues), One(Remind), One(Duplicates)], &[One(Explorer), One(Reveal), One(WindowsProperties)]],
         },
-        TabSpec { tab: Tab::Help, name: "Aide", groups: &[&[One(Update), One(About)]] },
+        TabSpec { tab: Tab::Help, name: "Aide", groups: &[&[One(Help), One(Simple)], &[One(Update), One(About)]] },
     ]
 };
 
@@ -500,7 +510,7 @@ pub const VIEWER_TABS: &[TabSpec] = {
                 &[One(Adjust), One(Sharpen), Menu(Colors, &[Grayscale, BlackWhite, InvertColors]), One(Resize)],
             ],
         },
-        TabSpec { tab: Tab::PageHelp, name: "Aide", groups: &[&[One(About)]] },
+        TabSpec { tab: Tab::PageHelp, name: "Aide", groups: &[&[One(Help), One(Simple)], &[One(About)]] },
     ]
 };
 

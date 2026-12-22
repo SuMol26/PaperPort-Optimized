@@ -505,7 +505,7 @@ impl App {
     fn grid(&mut self, ui: &mut Ui) {
         const LABEL: f32 = 46.0;
         const GAP: f32 = 10.0;
-        let size = self.settings.thumb_size;
+        let size = self.settings.thumb();
         let cell = vec2(size, size + LABEL);
         let width = ui.available_width() - 12.0;
         let columns = (((width + GAP) / (cell.x + GAP)) as usize).max(1);

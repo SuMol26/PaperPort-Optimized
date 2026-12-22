@@ -108,6 +108,14 @@ pub enum Event {
     Reading { left: usize, ready: bool },
 }
 
+/// Même document, à plusieurs endroits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Twins {
+    /// Fichiers identiques, et pas seulement leur texte.
+    pub exact: bool,
+    pub paths: Vec<PathBuf>,
+}
+
 /// Lit le texte d'une image.
 pub type ReadPage = Box<dyn FnMut(&RgbImage) -> Result<Vec<Word>>>;
 
@@ -475,6 +483,35 @@ impl Engine {
             *count.entry(hit.path.parent()?).or_default() += 1;
         }
         count.into_iter().max_by_key(|(folder, n)| (*n, std::cmp::Reverse(*folder))).map(|(folder, _)| folder.into())
+    }
+
+    pub fn dues(&self, roots: &[PathBuf], from: naming::Day, to: naming::Day) -> Result<Vec<(PathBuf, naming::Day)>> {
+        Index::open(&self.index)?.dues(roots, from, to)
+    }
+
+    /// Documents présents plusieurs fois : d'abord les copies exactes, puis ceux qui ont le même texte.
+    pub fn twins(&self, roots: &[PathBuf]) -> Result<Vec<Twins>> {
+        let alike = Index::open(&self.index)?.alike(roots)?;
+        let mut found = Vec::new();
+        for group in alike.sizes {
+            let mut same: HashMap<_, Vec<PathBuf>> = HashMap::new();
+            for path in group {
+                // Un fichier resté en ligne serait téléchargé pour rien.
+                if let Some(print) = library::on_disk(&path).then(|| library::fingerprint(&path).ok()).flatten() {
+                    same.entry(print).or_default().push(path);
+                }
+            }
+            found.extend(same.into_values().filter(|g| g.len() > 1).map(|paths| Twins { exact: true, paths }));
+        }
+        for mut paths in alike.texts {
+            paths.retain(|p| p.exists());
+            let known = |t: &Twins| paths.iter().all(|p| t.paths.contains(p));
+            if paths.len() > 1 && !found.iter().any(known) {
+                found.push(Twins { exact: false, paths });
+            }
+        }
+        found.sort_by(|a, b| (!a.exact, &a.paths).cmp(&(!b.exact, &b.paths)));
+        Ok(found)
     }
 
     /// Dit si un PDF s'ouvre et se dessine. Attend la réponse. Un PDF protégé est supposé bon.

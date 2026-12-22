@@ -9,6 +9,7 @@ use liasse_devices::ScanSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::command::Command;
+use crate::reminders::Reminder;
 use crate::send::Recipient;
 use crate::viewer::Zoom;
 
@@ -172,6 +173,11 @@ pub struct Settings {
     pub sort: SortBy,
     pub descending: bool,
     pub thumb_size: f32,
+    /// Quelques très gros boutons à la place du ruban.
+    pub simple: bool,
+    pub reminders: Vec<Reminder>,
+    /// Prévenir au lancement des échéances proches.
+    pub announce_dues: bool,
     pub pane: Pane,
     pub document_window: WindowSize,
     /// Barre « Envoyer vers », en bas.
@@ -230,6 +236,9 @@ impl Default for Settings {
             sort: SortBy::Name,
             descending: false,
             thumb_size: 168.0,
+            simple: false,
+            reminders: Vec::new(),
+            announce_dues: true,
             pane: Pane::Folders,
             document_window: WindowSize { size: [1000.0, 780.0], maximized: false },
             send_bar: true,
@@ -297,6 +306,11 @@ impl Settings {
         if info != Info::default() {
             self.notes.push((folder, info));
         }
+    }
+
+    /// Taille des vignettes à l'écran.
+    pub fn thumb(&self) -> f32 {
+        if self.simple { self.thumb_size.max(230.0) } else { self.thumb_size }
     }
 
     pub fn root_paths(&self) -> Vec<PathBuf> {

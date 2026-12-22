@@ -12,7 +12,8 @@ use egui_phosphor::regular as ph;
 use liasse_core::export::{self, Export};
 use liasse_core::{annot, compose, protect};
 use liasse_core::protect::Protection;
-use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
+use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey, Twins};
+use liasse_core::naming::Day;
 use liasse_core::index::{FIELDS, Hit, Rules};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
 use liasse_core::pages::{self, Info};
@@ -24,6 +25,7 @@ use crate::desktop::Desktop;
 use crate::dialog::{Adjusting, Dialog, TextTarget};
 use crate::scan::{Listing, Request, Scanner};
 use crate::devices::{Capture, News, Scanners};
+use crate::reminders::Reminders;
 use crate::settings::{PageLayout, Pane, QUICK, Root, Settings, SortBy, ThemeChoice, ViewMode, paperport_folder};
 use crate::send::{Icons, Recipient, Target};
 use crate::theme;
@@ -108,7 +110,9 @@ pub struct DocWindow {
 }
 
 /// Réponse d'une fenêtre de choix de fichiers du système.
-enum Picked {
+pub enum Picked {
+    Dues(Vec<(PathBuf, Day)>),
+    Twins(Result<Vec<Twins>, String>),
     /// Ce PDF est-il protégé ?
     Locked(Result<bool, String>),
     Import(PathBuf, Vec<PathBuf>),
@@ -211,7 +215,8 @@ pub struct App {
     /// PDF fait des pages copiées.
     copied_pages: Option<Arc<Vec<u8>>>,
     copied_annotation: Option<annot::Annotation>,
-    indexing: usize,
+    pub indexing: usize,
+    pub reminders: Reminders,
     /// Pages numérisées à lire, et si cet ordinateur sait le faire.
     reading: (usize, bool),
     now: f64,
@@ -293,6 +298,7 @@ impl App {
             copied_pages: None,
             copied_annotation: None,
             indexing: 0,
+            reminders: Reminders::default(),
             reading: (0, true),
             now: 0.0,
             graphics: "processeur".into(),
@@ -456,7 +462,7 @@ impl App {
         });
     }
 
-    fn pick(&self, choose: impl FnOnce() -> Option<Picked> + Send + 'static) {
+    pub fn pick(&self, choose: impl FnOnce() -> Option<Picked> + Send + 'static) {
         let (post, window) = (self.post.clone(), self.active);
         std::thread::spawn(move || {
             if let Some(picked) = choose() {
@@ -514,9 +520,9 @@ impl App {
             WindowsProperties => one || (self.viewer.is_none() && targets.is_empty() && self.desktop.folder.is_some()),
             FolderNotes => self.viewer.is_none() && self.desktop.folder.is_some(),
             SelectAll => self.viewer.is_none(),
-            Find => true,
+            Find | Dues | Duplicates | Simple | Help => true,
             Open => one && self.viewer.is_none(),
-            OpenExternal | OpenWith | Reveal => one,
+            OpenExternal | OpenWith | Reveal | Remind => one,
             Rename => settled && one,
             Properties => settled && one_pdf,
             Duplicate | Delete => settled && !targets.is_empty(),
@@ -693,6 +699,11 @@ impl App {
                 self.toasts.retain(|t| t.error);
                 self.toast(format!("Taille de l'affichage : {:.0} %", self.settings.interface_scale * 100.0), false);
             }
+            Dues => self.dialog = Some(Dialog::Dues),
+            Remind => self.open_reminder(targets[0].clone()),
+            Duplicates => self.look_for_twins(),
+            Simple => self.settings.simple = !self.settings.simple,
+            Help => self.dialog = Some(Dialog::Help { ask: String::new() }),
             About => {
                 self.dialog = Some(Dialog::About);
                 self.redraws = Some((self.active, Vec::new()));
@@ -1493,10 +1504,16 @@ impl App {
                 Event::Indexing { left } => {
                     self.indexing = left;
                     self.search_again();
+                    if left == 0 {
+                        self.look_for_dues();
+                    }
                 }
                 Event::Reading { left, ready } => {
                     self.reading = (left, ready);
                     self.search_again();
+                    if left == 0 {
+                        self.look_for_dues();
+                    }
                 }
                 Event::Search { query, hits } => {
                     if self.search.sent.as_ref().is_some_and(|q| q.text == query) {
@@ -1608,6 +1625,20 @@ impl App {
                                 _ => {}
                             }
                         }
+                        Picked::Dues(found) => self.receive_dues(found),
+                        Picked::Twins(result) => {
+                            let window = self.windows.iter_mut().find(|w| w.id == window);
+                            let dialog = window.map_or(&mut self.dialog, |w| &mut w.dialog);
+                            if let Some(Dialog::Duplicates { found }) = dialog {
+                                match result {
+                                    Ok(twins) => *found = Some(twins),
+                                    Err(e) => {
+                                        *dialog = None;
+                                        self.toast(e, true);
+                                    }
+                                }
+                            }
+                        }
                         Picked::StampPicture(path) => self.add_stamp_picture(&path),
                         Picked::ScanFolder(path) => self.move_capture(path),
                         Picked::Root(path) => self.add_root(path),
@@ -1681,6 +1712,11 @@ impl App {
         for (from, to) in &done.moved {
             for (folder, _) in &mut self.settings.notes {
                 *folder = relocated(folder, from, to).unwrap_or_else(|| std::mem::take(folder));
+            }
+            for reminder in &mut self.settings.reminders {
+                if let Some(path) = relocated(&reminder.path, from, to) {
+                    reminder.path = path;
+                }
             }
             if let Some(start) = self.settings.start_folder.as_ref().and_then(|f| relocated(f, from, to)) {
                 self.settings.start_folder = Some(start);
@@ -1850,6 +1886,7 @@ impl App {
     /// Nouvelle version trouvée au lancement : proposée, jamais imposée.
     fn update_bar(&mut self, ui: &mut Ui) {
         let Some(text) = self.update.message() else { return };
+        ui.spacing_mut().interact_size.y = 32.0;
         ui.horizontal(|ui| {
             ui.label(RichText::new(text).size(16.0));
             if self.update.offered() {
@@ -1863,7 +1900,7 @@ impl App {
         });
     }
 
-    fn search_field(&mut self, ui: &mut Ui) {
+    pub fn search_field(&mut self, ui: &mut Ui) {
         let width = (ui.available_width() - 210.0).clamp(120.0, 320.0);
         // Toujours présent : s'il apparaissait, le champ changerait de place et perdrait la saisie.
         let clear = egui::Button::new(ph::X).frame_when_inactive(false);
@@ -2237,22 +2274,31 @@ impl App {
         let ctx = ui.ctx().clone();
         let p = theme::palette(&ctx);
         let bar = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(10, 6));
-        Panel::top("entete").frame(bar).show(ui, |ui| self.header(ui));
-        Panel::top("ruban").frame(bar).show(ui, |ui| self.ribbon(ui));
+        let simple = self.settings.simple;
+        if simple {
+            Panel::top("gros-boutons").frame(bar).show(ui, |ui| self.big_buttons(ui));
+        } else {
+            Panel::top("entete").frame(bar).show(ui, |ui| self.header(ui));
+            Panel::top("ruban").frame(bar).show(ui, |ui| self.ribbon(ui));
+        }
         // Sous le ruban : au bout, ces réglages sortiraient d'une petite fenêtre.
-        if self.viewer.is_some() && self.tab == Tab::Annotation {
+        if !simple && self.viewer.is_some() && self.tab == Tab::Annotation {
             Panel::top("reglages").frame(bar).show(ui, |ui| {
                 ui.set_min_height(30.0);
                 ui.horizontal_wrapped(|ui| self.annotation_options(ui));
             });
         }
         if self.viewer.is_none() && self.update.message().is_some() {
-            let offer = Frame::new().fill(p.accent.gamma_multiply(0.2)).inner_margin(Margin::symmetric(12, 8));
+            let offer = Frame::new().fill(p.panel.lerp_to_gamma(p.accent, 0.2)).inner_margin(Margin::symmetric(12, 8));
             Panel::top("version").frame(offer).show(ui, |ui| self.update_bar(ui));
+        }
+        if self.viewer.is_none() && let Some(text) = self.urgent() {
+            let warm = Frame::new().fill(p.panel.lerp_to_gamma(Command::Dues.tint(), 0.35)).inner_margin(Margin::symmetric(12, 8));
+            Panel::top("echeances").frame(warm).show(ui, |ui| self.dues_bar(ui, text));
         }
         let low = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(12, 4));
         Panel::bottom("etat").frame(low).show(ui, |ui| self.status(ui));
-        if self.settings.send_bar {
+        if self.settings.send_bar && !simple {
             Panel::bottom("envoi").frame(low).show(ui, |ui| self.send_bar(ui));
         }
         content(self, ui);

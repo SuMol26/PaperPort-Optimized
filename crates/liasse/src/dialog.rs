@@ -9,7 +9,9 @@ use image::RgbImage;
 use liasse_core::annot::{Annotation, Edit, Shape};
 use liasse_core::compose::{A4, Corner, Numbering};
 use liasse_core::export::{Export, Format, Ink};
+use liasse_core::engine::Twins;
 use liasse_core::library;
+use liasse_core::naming::Day;
 use liasse_core::pages::Info;
 use liasse_core::protect::Protection;
 use liasse_core::retouch::{self, Adjust, Op};
@@ -17,6 +19,7 @@ use liasse_core::retouch::{self, Adjust, Op};
 use crate::app::{App, SCALES, text_style};
 use crate::command::Command;
 use crate::settings::{Profile, ThemeChoice};
+use crate::reminders::date_fields;
 use crate::send::Recipient;
 use crate::theme;
 use crate::viewer::Zoom;
@@ -41,6 +44,11 @@ pub enum Dialog {
     AnnotationText { target: TextTarget, text: String },
     EditAnnotation { page: usize, index: usize, annotation: Annotation },
     About,
+    Dues,
+    Remind { path: PathBuf, day: Day },
+    /// Absents le temps de comparer.
+    Duplicates { found: Option<Vec<Twins>> },
+    Help { ask: String },
     /// Gestionnaire de dossiers.
     Folders,
     PageNumber { number: String },
@@ -160,10 +168,19 @@ impl App {
         let response = Modal::new(Id::unique("dialogue"));
         let frame = egui::Frame::window(&ctx.global_style()).inner_margin(18);
         let response = response.frame(frame).show(ctx, |ui| {
-            ui.set_width(if matches!(dialog, Dialog::Adjust(_)) { 610.0 } else { 380.0 });
+            let width = match dialog {
+                Dialog::Adjust(_) => 610.0,
+                Dialog::Help { .. } | Dialog::Dues | Dialog::Duplicates { .. } => 560.0,
+                _ => 380.0,
+            };
+            // En grand, l'interface laisse moins de place dans la même fenêtre.
+            ui.set_width(f32::min(width, ctx.content_rect().width() - 60.0));
             match dialog {
                 Dialog::Folders => self.folder_manager(ui),
                 Dialog::Options => self.options(ui),
+                Dialog::Dues => self.dues(ui),
+                Dialog::Duplicates { ref mut found } => self.duplicates(ui, found),
+                Dialog::Help { ref mut ask } => self.help(ui, ask),
                 Dialog::Capture => self.capture_assistant(ui),
                 Dialog::Recipients { ref paths, ref mut new } => self.recipients(ui, paths, new),
                 _ => body(ui, &mut dialog, &self.graphics, self.redraws.as_ref().map(|(_, times)| times.as_slice())),
@@ -388,7 +405,11 @@ impl App {
                     viewer.go_to_page(number.saturating_sub(1));
                 }
             }
-            Dialog::Properties { .. } | Dialog::About | Dialog::Folders | Dialog::Options | Dialog::Capture | Dialog::Recipients { .. } => {}
+            Dialog::Remind { path, day } => {
+                self.decide(path, day, false);
+                self.toast("Rappel posé. Il est dans l'onglet Outils, « Échéances ».", false);
+            }
+            Dialog::Properties { .. } | Dialog::About | Dialog::Dues | Dialog::Duplicates { .. } | Dialog::Help { .. } | Dialog::Folders | Dialog::Options | Dialog::Capture | Dialog::Recipients { .. } => {}
         }
     }
 }
@@ -620,7 +641,13 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             buttons(ui, "Créer", !name.trim().is_empty())
         }
         // Traités par `App`, qui agit tout de suite.
-        Dialog::Folders | Dialog::Options | Dialog::Capture | Dialog::Recipients { .. } => Outcome::Cancel,
+        Dialog::Dues | Dialog::Duplicates { .. } | Dialog::Help { .. } | Dialog::Folders | Dialog::Options | Dialog::Capture | Dialog::Recipients { .. } => Outcome::Cancel,
+        Dialog::Remind { path, day } => {
+            ui.heading("Rappel");
+            ui.label(format!("À ne pas oublier : {}", library::name_of(path)));
+            let real = date_fields(ui, day);
+            buttons(ui, "Garder", real)
+        }
         Dialog::About => {
             ui.heading("Liasse");
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));

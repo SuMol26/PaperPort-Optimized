@@ -404,6 +404,76 @@ fn a_password_is_set_and_removed_from_the_window() {
 }
 
 #[test]
+fn the_simple_mode_keeps_a_few_big_buttons() {
+    let mut s = Session::start();
+    s.click("Aide");
+    s.click("Mode simplifié");
+    assert!(s.ui.query_by_label("Outils").is_none());
+    s.click("alpha");
+    s.click("Ouvrir");
+    s.until("document ouvert", |s| s.viewer().is_some_and(Viewer::ready));
+    s.click("Après");
+    s.until("la page suivante", |s| s.viewer().unwrap().current == 1);
+    // Tous les boutons tiennent dans la fenêtre, même en très grand.
+    s.app_mut().set_scale(1.5);
+    s.ui.run_steps(4);
+    let back = s.ui.get_by_label("Tout voir").rect();
+    assert!(back.right() <= 800.0 && back.width() > 60.0, "{back:?}");
+    s.click("Tout voir");
+    assert!(s.ui.query_by_label("Annotation").is_some());
+}
+
+#[test]
+fn dates_to_pay_are_announced_then_settled() {
+    let mut s = Session::start();
+    let day = chrono::Local::now().date_naive() + chrono::Days::new(3);
+    sample(&s.docs.join("eau.pdf"), &[&format!("A payer avant le {}", day.format("%d/%m/%Y"))]);
+    s.click("Actualiser");
+    s.until("le bandeau", |s| s.ui.query_by_label("Plus tard").is_some());
+    s.click("Voir");
+    s.click("C'est fait");
+    assert!(s.app().settings.reminders[0].done);
+    assert!(s.ui.query_by_label("C'est fait").is_none());
+    s.click("Fermer");
+
+    s.click("beta");
+    s.click("Outils");
+    s.click("Rappel");
+    s.click("Garder");
+    let reminder = &s.app().settings.reminders[1];
+    assert_eq!((reminder.path.file_name().unwrap().to_str(), reminder.done), (Some("beta.pdf"), false));
+}
+
+#[test]
+fn a_copy_is_found_and_deleted_but_never_the_last_one() {
+    let mut s = Session::start();
+    let copy = s.docs.join("copie.pdf");
+    std::fs::copy(s.docs.join("alpha.pdf"), &copy).unwrap();
+    s.click("Actualiser");
+    s.until("la copie", |s| s.ui.query_by_label("copie").is_some() && s.app().indexing == 0);
+    s.click("Outils");
+    s.until("les deux copies", |s| s.app().engine.twins(std::slice::from_ref(&s.docs)).unwrap().len() == 1);
+    s.click("Doublons");
+    s.until("la liste", |s| s.ui.query_by_label("Copies exactes").is_some());
+    s.ui.query_all_by_label("Supprimer").last().unwrap().click();
+    s.ui.run_steps(3);
+    s.idle();
+    assert_eq!([copy.exists(), s.docs.join("alpha.pdf").exists()], [false, true]);
+    assert!(s.ui.query_by_label("Copies exactes").is_none());
+}
+
+#[test]
+fn help_finds_a_button_and_shows_its_tab() {
+    let mut s = Session::start();
+    s.ui.key_press(Key::F1);
+    s.ui.run_steps(3);
+    s.ui.event(Event::Text("réparer".into()));
+    s.ui.run_steps(3);
+    s.click("Onglet Outils");
+    assert!(s.ui.query_by_label("Réparer un PDF").is_some());
+}
+
+#[test]
 fn a_document_already_open_is_not_opened_twice() {
     let mut s = Session::start();
     let (alpha, beta) = (s.docs.join("alpha.pdf"), s.docs.join("beta.pdf"));

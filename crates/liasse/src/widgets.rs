@@ -161,7 +161,7 @@ pub fn paint_icon(painter: &Painter, center: egui::Pos2, size: f32, command: Com
 }
 
 /// Fond d'un bouton : l'arrivée de la souris doit se voir d'un coup d'œil.
-fn button_background(ui: &Ui, rect: Rect, response: &egui::Response, enabled: bool, active: bool) {
+pub fn button_background(ui: &Ui, rect: Rect, response: &egui::Response, enabled: bool, active: bool) {
     let p = theme::palette(ui.ctx());
     if enabled && (active || response.hovered()) {
         ui.painter().rect_filled(rect, 6.0, p.accent_soft);

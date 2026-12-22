@@ -5,13 +5,22 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::library;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Day {
     pub year: i32,
     pub month: u32,
     pub day: u32,
+}
+
+impl std::fmt::Display for Day {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let first = if self.day == 1 { "er" } else { "" };
+        write!(f, "{}{first} {} {}", self.day, MONTHS[(self.month as usize - 1) % 12], self.year)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -68,7 +77,7 @@ const SENDERS: [&str; 72] = [
     "Norauto", "Doctolib",
 ];
 
-const MONTHS: [&str; 12] =
+pub const MONTHS: [&str; 12] =
     ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
 
 fn bare(c: char) -> char {
@@ -209,9 +218,10 @@ pub fn due(text: &str) -> Option<Day> {
     let folded = fold(text);
     let lines: Vec<&str> = folded.lines().collect();
     lines.iter().enumerate().find_map(|(i, line)| {
-        let at = DUE.iter().filter_map(|w| line.find(w)).min()?;
-        let next = lines.get(i + 1).copied().unwrap_or_default();
-        days(&line[at..]).first().copied().or_else(|| days(next).first().copied())
+        // « à payer avant » peut finir une ligne, et « le 15 mars » commencer la suivante.
+        let both = format!("{line} {}", lines.get(i + 1).copied().unwrap_or_default());
+        let at = DUE.iter().filter_map(|w| both.find(w)).min().filter(|at| *at < line.len())?;
+        days(&both[at..]).first().copied()
     })
 }
 
