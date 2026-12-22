@@ -9,7 +9,7 @@ use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{Align, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui, ViewportBuilder, ViewportCommand, ViewportId};
 use egui_phosphor::regular as ph;
-use liasse_core::annot;
+use liasse_core::{annot, compose};
 use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
 use liasse_core::index::{Hit, Matching};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
@@ -47,6 +47,7 @@ enum Message {
     /// Réponse, et fenêtre qui l'attendait.
     Picked(ViewportId, Picked),
     PaperPort(Vec<PaperPortFolder>),
+    CopiedPages(ViewportId, Result<Vec<u8>, String>),
     Device(News),
     Update(crate::update::News),
 }
@@ -167,6 +168,8 @@ pub struct App {
     icon: Arc<egui::IconData>,
     toasts: Vec<Toast>,
     clipboard: Option<Clipboard>,
+    /// PDF fait des pages copiées.
+    copied_pages: Option<Arc<Vec<u8>>>,
     indexing: usize,
     /// Pages numérisées à lire, et si cet ordinateur sait le faire.
     reading: (usize, bool),
@@ -241,6 +244,7 @@ impl App {
             icon: Arc::new(app_icon()),
             toasts: Vec::new(),
             clipboard: None,
+            copied_pages: None,
             indexing: 0,
             reading: (0, true),
             now: 0.0,
@@ -454,7 +458,11 @@ impl App {
                 settled && !targets.is_empty() && kinds.iter().all(|k| k.viewable())
             }
             ToolCrop | ToolErase | ToolKeep | Adjust => settled && viewer.is_some(),
-            Colors => viewer.is_some(),
+            Colors | ChoosePages | ChooseAll | ChooseOdd | ChooseEven => viewer.is_some(),
+            NumberPages | CopyPages => settled && editable,
+            PastePages => settled && editable && self.copied_pages.is_some(),
+            FourUp | ContactSheet | Compose => settled && one && kinds[0].viewable(),
+            BlankPdf => self.viewer.is_none() && self.desktop.folder.is_some(),
             DeleteAnnotation => viewer.is_some_and(|v| v.selected_annotation.is_some()),
         }
     }
@@ -643,6 +651,7 @@ impl App {
             Stack => self.stack(targets),
             Unstack => {
                 let path = targets[0].clone();
+                let keep = self.settings.keep_originals;
                 self.run("Séparation", targets, move |history| {
                     let parts = pages::unstack(&path)?;
                     if parts.len() < 2 {
@@ -658,7 +667,7 @@ impl App {
                         .zip(parts)
                         .map(|(stem, bytes)| NewFile { folder, stem, bytes })
                         .collect();
-                    let discard = std::slice::from_ref(&path);
+                    let discard = if keep { &[] } else { std::slice::from_ref(&path) };
                     let select = history.change("Séparer", Change { replace: None, create, discard })?;
                     Ok(Done { select, ..Default::default() })
                 });
@@ -768,6 +777,56 @@ impl App {
             Resize => self.dialog = Some(Dialog::Resize { paths: targets, percent: 50.0 }),
             Adjust => self.open_adjust(),
             Update => self.update_now(),
+            NumberPages => {
+                let Some(viewer) = &self.viewer else { return };
+                // Sans choix, un document se numérote en entier.
+                let pages = if viewer.selected.is_empty() { (0..viewer.page_count()).collect() } else { viewer.chosen_pages() };
+                self.dialog = Some(Dialog::Number { path: viewer.path.clone(), pages, numbering: Default::default() });
+            }
+            CopyPages => {
+                let Some(viewer) = &self.viewer else { return };
+                let (path, chosen, post) = (viewer.path.clone(), viewer.chosen_pages(), self.post.clone());
+                let window = self.active;
+                // Sans texte dans le presse-papiers, Windows ne signalerait pas Ctrl+V.
+                ctx.copy_text(format!("Pages de {}", library::name_of(&path)));
+                std::thread::spawn(move || {
+                    let bytes = pages::extract(&path, &chosen).map_err(|e| format!("{e:#}"));
+                    post.send(Message::CopiedPages(window, bytes));
+                });
+            }
+            PastePages => {
+                let (Some(viewer), Some(copied)) = (&self.viewer, self.copied_pages.clone()) else { return };
+                let at = viewer.current + 1;
+                self.edit_pages(viewer.path.clone(), "Coller des pages", move |path| pages::insert_pages(path, &copied, at));
+            }
+            ChooseAll | ChooseOdd | ChooseEven => {
+                let Some(viewer) = &mut self.viewer else { return };
+                viewer.selected = (0..viewer.page_count())
+                    .filter(|page| match command {
+                        ChooseOdd => page % 2 == 0,
+                        ChooseEven => page % 2 == 1,
+                        _ => true,
+                    })
+                    .collect();
+            }
+            FourUp | ContactSheet => {
+                let path = targets[0].clone();
+                let sheet = command == ContactSheet;
+                self.run("Mise en page", vec![], move |history| {
+                    let (grid, name) = if sheet { ([4, 5], "planche") } else { ([2, 2], "quatre par page") };
+                    let bytes = compose::impose(&path, grid, sheet)?;
+                    let stem = format!("{} - {name}", path.file_stem().unwrap_or_default().to_string_lossy());
+                    let create = vec![NewFile { folder: path.parent().unwrap_or(Path::new(".")), stem, bytes }];
+                    let select = history.change("Mettre en page", Change { create, ..Default::default() })?;
+                    let message = Some(format!("Créé : {}", library::name_of(&select[0])));
+                    Ok(Done { select, message, ..Default::default() })
+                });
+            }
+            BlankPdf => {
+                let Some(folder) = self.desktop.folder.clone() else { return };
+                let name = "Nouveau document".into();
+                self.dialog = Some(Dialog::BlankPdf { folder, name, size: 0, turned: false, count: 1 });
+            }
             _ => {
                 if let Some(viewer) = &mut self.viewer {
                     match command {
@@ -834,6 +893,19 @@ impl App {
         });
     }
 
+    pub fn number_pages(&mut self, path: PathBuf, pages: Vec<usize>, numbering: compose::Numbering) {
+        self.edit_pages(path, "Numéroter", move |path| compose::number(path, &pages, &numbering));
+    }
+
+    pub fn blank_pdf(&mut self, folder: PathBuf, name: String, size: [f32; 2], count: usize) {
+        self.run("Création", vec![], move |history| {
+            library::check_name(name.trim())?;
+            let create = vec![NewFile { folder: &folder, stem: name.trim().to_owned(), bytes: compose::blank(size, count)? }];
+            let select = history.change("Créer un PDF vide", Change { create, ..Default::default() })?;
+            Ok(Done { select, ..Default::default() })
+        });
+    }
+
     fn open_adjust(&mut self) {
         let Some(viewer) = &self.viewer else { return };
         let (path, stamp, pages) = (viewer.path.clone(), viewer.stamp, viewer.chosen_pages());
@@ -865,13 +937,18 @@ impl App {
     /// Réunit des documents, dans l'ordre donné. Des pages séparées retrouvent le nom de leur
     /// document ; sinon le premier donne son nom et sa place à la pile.
     pub fn stack(&mut self, paths: Vec<PathBuf>) {
+        let keep = self.settings.keep_originals;
         self.run("Empilage", paths.clone(), move |history| {
             let bytes = pages::stack(&paths)?;
             let first = &paths[0];
             let folder = first.parent().unwrap_or(Path::new("."));
             let stems: Vec<_> =
                 paths.iter().map(|p| p.file_stem().unwrap_or_default().to_string_lossy().into_owned()).collect();
-            let select = if let Some(name) = pages::original_name(&stems) {
+            let select = if keep {
+                let name = pages::original_name(&stems).map_or_else(|| format!("{} - pile", stems[0]), str::to_owned);
+                let create = vec![NewFile { folder, stem: name, bytes }];
+                history.change("Empiler", Change { create, ..Default::default() })?
+            } else if let Some(name) = pages::original_name(&stems) {
                 let create = vec![NewFile { folder, stem: name.to_owned(), bytes }];
                 history.change("Empiler", Change { replace: None, create, discard: &paths })?
             } else if Kind::of(first) == Kind::Pdf {
@@ -1146,6 +1223,16 @@ impl App {
                 }
                 Message::PaperPort(folders) => self.add_paperport_folders(folders),
                 Message::Device(news) => self.device_news(news),
+                Message::CopiedPages(window, copied) => {
+                    self.active = window;
+                    match copied {
+                        Ok(bytes) => {
+                            self.copied_pages = Some(Arc::new(bytes));
+                            self.toast("Pages copiées. Ouvrez un PDF, puis « Coller la page ».", false);
+                        }
+                        Err(e) => self.toast(e, true),
+                    }
+                }
                 Message::Update(news) => self.update_news(news),
             }
             self.active = ViewportId::ROOT;
@@ -1256,11 +1343,15 @@ impl App {
 
     /// Ctrl+C, X et V : egui les annonce comme des évènements, pas comme des touches.
     fn clipboard_keys(&mut self, ctx: &Context) {
-        if self.dialog.is_some() || self.viewer.is_some() || ctx.egui_wants_keyboard_input() {
+        if self.dialog.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
+        let document = self.viewer.is_some();
         let command = ctx.input(|i| {
             i.events.iter().find_map(|event| match event {
+                egui::Event::Copy if document => Some(Command::CopyPages),
+                egui::Event::Paste(_) if document => Some(Command::PastePages),
+                egui::Event::Cut if document => None,
                 egui::Event::Copy => Some(Command::Copy),
                 egui::Event::Cut => Some(Command::Cut),
                 // Un autre texte copié depuis : ce Ctrl+V n'est pas pour nos documents.
@@ -1540,7 +1631,14 @@ impl App {
         }
         match (&self.viewer, self.desktop.folder.clone()) {
             (None, Some(folder)) => self.import(files, folder),
-            _ => self.toast("Revenez au bureau pour importer des documents.", true),
+            (Some(viewer), _) if viewer.kind == Kind::Pdf && viewer.ready() && viewer.edits.is_empty() => {
+                let at = viewer.current + 1;
+                self.edit_pages(viewer.path.clone(), "Insérer des pages", move |path| {
+                    pages::insert_pages(path, &pages::stack(&files)?, at)
+                });
+            }
+            (Some(_), _) => self.toast("Seul un PDF peut recevoir d'autres pages.", true),
+            _ => self.toast("Choisissez d'abord un dossier.", true),
         }
     }
 }

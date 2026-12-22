@@ -91,6 +91,8 @@ pub struct Settings {
     pub scan_dialog: bool,
     /// Demander le nom et d'autres pages après chaque numérisation.
     pub scan_assistant: bool,
+    /// Empiler et séparer créent de nouveaux documents, sans toucher aux originaux.
+    pub keep_originals: bool,
     /// Chercher une nouvelle version à chaque lancement.
     pub look_for_updates: bool,
     /// Agrandissement de toute l'interface.
@@ -122,6 +124,7 @@ impl Default for Settings {
             scan: ScanSettings::default(),
             scan_dialog: false,
             scan_assistant: true,
+            keep_originals: false,
             look_for_updates: true,
             interface_scale: 1.0,
             quick: QUICK.to_vec(),

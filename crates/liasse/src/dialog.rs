@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use egui::{Id, Key, Modal, RichText, TextureHandle};
 use egui_phosphor::regular as ph;
 use image::RgbImage;
+use liasse_core::compose::{A4, Corner, Numbering};
 use liasse_core::pages::Info;
 use liasse_core::retouch::{self, Adjust, Op};
 
@@ -28,7 +29,12 @@ pub enum Dialog {
     Capture,
     Resize { paths: Vec<PathBuf>, percent: f32 },
     Adjust(Box<Adjusting>),
+    Number { path: PathBuf, pages: Vec<usize>, numbering: Numbering },
+    BlankPdf { folder: PathBuf, name: String, size: usize, turned: bool, count: usize },
 }
+
+const SIZES: [(&str, [f32; 2]); 4] =
+    [("A4", A4), ("A5", [420.0, 595.0]), ("A3", [842.0, 1191.0]), ("Lettre", [612.0, 792.0])];
 
 /// Réglages d'une page, avec leur aperçu.
 pub struct Adjusting {
@@ -225,6 +231,7 @@ impl App {
         ui.add(egui::Slider::new(&mut self.settings.thumb_size, 90.0..=320.0).show_value(false));
         ui.add_space(6.0);
         ui.checkbox(&mut self.settings.scan_assistant, "Après une numérisation, demander un nom et d'autres pages");
+        ui.checkbox(&mut self.settings.keep_originals, "Garder les originaux après avoir combiné ou séparé des documents");
         ui.checkbox(&mut self.settings.look_for_updates, "À chaque lancement, chercher une nouvelle version sur GitHub");
         ui.add_space(6.0);
         if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
@@ -244,6 +251,11 @@ impl App {
                 let ops = adjusting.ops();
                 let pages = (!adjusting.all).then_some(adjusting.pages);
                 self.retouch(vec![adjusting.path], pages, "Régler", ops);
+            }
+            Dialog::Number { path, pages, numbering } => self.number_pages(path, pages, numbering),
+            Dialog::BlankPdf { folder, name, size, turned, count } => {
+                let [w, h] = SIZES[size].1;
+                self.blank_pdf(folder, name, if turned { [h, w] } else { [w, h] }, count);
             }
             Dialog::PageNumber { number } => {
                 if let (Some(viewer), Ok(number)) = (&mut self.viewer, number.trim().parse::<usize>()) {
@@ -301,6 +313,48 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             buttons(ui, "Appliquer", (*percent - 100.0).abs() > 0.5)
         }
         Dialog::Adjust(adjusting) => adjusting.show(ui),
+        Dialog::Number { pages, numbering, .. } => {
+            ui.heading(if pages.len() > 1 { format!("Numéroter {} pages", pages.len()) } else { "Numéroter la page".into() });
+            ui.label("Place du numéro");
+            for row in [
+                [(Corner::TopLeft, "En haut à gauche"), (Corner::TopCenter, "En haut"), (Corner::TopRight, "En haut à droite")],
+                [(Corner::BottomLeft, "En bas à gauche"), (Corner::BottomCenter, "En bas"), (Corner::BottomRight, "En bas à droite")],
+            ] {
+                ui.horizontal(|ui| {
+                    for (corner, name) in row {
+                        ui.selectable_value(&mut numbering.corner, corner, name);
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                let label = ui.label("Premier numéro");
+                ui.add(egui::DragValue::new(&mut numbering.first).range(0..=99_999)).labelled_by(label.id);
+            });
+            ui.horizontal(|ui| {
+                let label = ui.label("Texte avant le numéro");
+                ui.add(egui::TextEdit::singleline(&mut numbering.before).hint_text("ex. : Page ").desired_width(140.0)).labelled_by(label.id);
+            });
+            slider(ui, "Taille", egui::Slider::new(&mut numbering.size, 7.0..=30.0).fixed_decimals(0));
+            ui.checkbox(&mut numbering.total, "Ajouter le nombre de pages (3 / 12)");
+            buttons(ui, "Numéroter", true)
+        }
+        Dialog::BlankPdf { name, size, turned, count, .. } => {
+            ui.heading("PDF vide");
+            let label = ui.label("Nom du document");
+            ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY)).labelled_by(label.id);
+            ui.label("Format");
+            ui.horizontal(|ui| {
+                for (i, (label, _)) in SIZES.iter().enumerate() {
+                    ui.selectable_value(size, i, *label);
+                }
+            });
+            ui.checkbox(turned, "En largeur");
+            ui.horizontal(|ui| {
+                let label = ui.label("Nombre de pages");
+                ui.add(egui::DragValue::new(count).range(1..=500)).labelled_by(label.id);
+            });
+            buttons(ui, "Créer", !name.trim().is_empty())
+        }
         // Traités par `App`, qui agit tout de suite.
         Dialog::Folders | Dialog::Options | Dialog::Capture => Outcome::Cancel,
         Dialog::About => {

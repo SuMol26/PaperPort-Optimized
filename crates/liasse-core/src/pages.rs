@@ -40,7 +40,7 @@ pub fn to_bytes(doc: &mut Document) -> Result<Vec<u8>> {
 
 /// Ramène l'arbre des pages à une seule liste. Les attributs hérités sont recopiés
 /// sur chaque page : on peut ensuite la déplacer sans rien perdre.
-fn flatten(doc: &mut Document) -> Result<Vec<ObjectId>> {
+pub(crate) fn flatten(doc: &mut Document) -> Result<Vec<ObjectId>> {
     const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
     let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
     let mut seen = HashSet::new();
@@ -204,6 +204,13 @@ pub fn insert_file(path: &Path, other: &Path, at: usize) -> Result<Vec<u8>> {
     to_bytes(&mut doc)
 }
 
+/// Insère des pages copiées, avant la page `at`.
+pub fn insert_pages(path: &Path, copied: &[u8], at: usize) -> Result<Vec<u8>> {
+    let mut doc = open(path)?;
+    insert(&mut doc, Document::load_mem(copied)?, at)?;
+    to_bytes(&mut doc)
+}
+
 /// Sépare un document : un PDF par page.
 pub fn unstack(path: &Path) -> Result<Vec<Vec<u8>>> {
     let mut doc = open(path)?;
@@ -230,7 +237,7 @@ pub fn extract(path: &Path, pages: &[usize]) -> Result<Vec<u8>> {
     extract_ids(&doc, &all, &keep)
 }
 
-fn pick(all: &[ObjectId], pages: &[usize]) -> Result<Vec<ObjectId>> {
+pub(crate) fn pick(all: &[ObjectId], pages: &[usize]) -> Result<Vec<ObjectId>> {
     pages
         .iter()
         .map(|&i| all.get(i).copied().with_context(|| format!("la page {} n'existe pas", i + 1)))
@@ -410,7 +417,7 @@ fn within(area: Rect, cut: Rect) -> Rect {
 }
 
 /// Partie visible d'une page dont les attributs hérités ont été recopiés par `flatten`.
-fn geometry(doc: &Document, page: ObjectId) -> PageGeom {
+pub(crate) fn geometry(doc: &Document, page: ObjectId) -> PageGeom {
     let page = doc.get_dictionary(page).ok();
     let area = |key: &[u8]| -> Option<Rect> {
         let values = page?.get_deref(key, doc).and_then(Object::as_array).ok()?;

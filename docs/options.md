@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **45 faites, 24 en partie, 64 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **53 faites, 23 en partie, 57 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -82,15 +82,15 @@ pour les options absentes de l'édition SE.
 | Empiler et défaire la pile | ✅ |  |
 | Réordonner les pages par glisser-déposer | ✅ |  |
 | Insérer, extraire, supprimer, tourner | ✅ |  |
-| Rotation | 🟡 | 90° à gauche et à droite, 180° ; pas de choix pages paires ou impaires |
-| Combiner quatre pages par page, ou à la taille d'origine | ⬜ |  |
-| Planche de vignettes | ⬜ |  |
-| Garder les originaux après l'empilage | ⬜ | Liasse les met à la corbeille |
-| Insérer un document à la page affichée, par glisser-déposer | ⬜ |  |
-| Copier et coller des pages | ⬜ |  |
+| Rotation | ✅ | Toutes les pages, paires ou impaires avec « Choisir » |
+| Combiner quatre pages par page, ou à la taille d'origine | ✅ | Crée un nouveau PDF, sans les annotations |
+| Planche de vignettes | ✅ | Vingt pages par feuille |
+| Garder les originaux après l'empilage | ✅ | Réglage dans les options |
+| Insérer un document à la page affichée, par glisser-déposer | ✅ |  |
+| Copier et coller des pages | ✅ |  |
 | Recadrer les pages d'un PDF | ✅ |  |
-| Numéroter les pages | ⬜ |  |
-| PDF vide, au format choisi | ⬜ |  |
+| Numéroter les pages | ✅ |  |
+| PDF vide, au format choisi | ✅ |  |
 
 ## Visionneuse
 

@@ -515,3 +515,31 @@ fn a_new_version_is_offered_and_can_wait() {
     s.click("Plus tard");
     assert!(s.ui.query_by_label_contains("disponible").is_none());
 }
+
+#[test]
+fn originals_can_be_kept_and_pages_copied_between_documents() {
+    let mut s = Session::start();
+    s.app_mut().settings.keep_originals = true;
+    let paths = vec![s.docs.join("alpha.pdf"), s.docs.join("beta.pdf")];
+    s.app_mut().stack(paths);
+    s.idle();
+    assert_eq!((s.page_count("alpha - pile.pdf"), s.page_count("alpha.pdf"), s.page_count("beta.pdf")), (4, 3, 1));
+
+    let context = s.app().ctx.clone();
+    let mut run = |s: &mut Session, command| {
+        // Les commandes visent la fenêtre du document, prêtée le temps d'une image.
+        let app = s.app_mut();
+        app.active = app.windows.last().unwrap().id;
+        app.viewer = app.windows.last_mut().and_then(|w| w.viewer.take());
+        app.execute(&context, command);
+        let viewer = app.viewer.take();
+        app.windows.last_mut().unwrap().viewer = viewer;
+        s.ui.run_steps(3);
+        s.idle();
+    };
+    s.open("beta");
+    run(&mut s, crate::command::Command::CopyPages);
+    s.until("pages copiées", |s| s.ui.query_by_label_contains("Pages copiées").is_some());
+    run(&mut s, crate::command::Command::PastePages);
+    assert_eq!(s.page_count("beta.pdf"), 2);
+}

@@ -10,6 +10,7 @@ use liasse_core::geom::Rect;
 use liasse_core::index::Matching;
 use liasse_core::library::{History, Stamp};
 use liasse_core::pages::{self, Info};
+use liasse_core::compose::{self, Corner, Numbering};
 use liasse_core::pdfium;
 use liasse_core::retouch::{Adjust, Op};
 use liasse_devices::Word;
@@ -529,4 +530,67 @@ fn a_page_of_real_text_is_cut_but_never_turned_into_an_image() {
     assert_eq!(text.trim(), "Bonjour");
     let size = render(&path, 0, 400).0.dimensions();
     assert_eq!(size, (400, 300));
+}
+
+#[test]
+fn page_numbers_are_upright_and_in_the_chosen_corner() {
+    let dir = tempfile::tempdir().unwrap();
+    for turn in [0, 90, 180, 270] {
+        let path = dir.path().join(format!("{turn}.pdf"));
+        sample(&path, &["Un", "Deux", "Trois"]);
+        std::fs::write(&path, pages::rotate(&path, &[0, 1, 2], turn).unwrap()).unwrap();
+        let numbering = Numbering { corner: Corner::BottomRight, first: 7, total: true, before: "Pièce ".into(), size: 11.0 };
+        std::fs::write(&path, compose::number(&path, &[0, 1, 2], &numbering).unwrap()).unwrap();
+        if turn == 0 {
+            assert!(texts(&std::fs::read(&path).unwrap())[1].contains("Pièce 8 / 9"));
+        }
+        let (_data, engine) = engine();
+        let stamp = Stamp::of(&path).unwrap();
+        engine.find(path.clone(), stamp, "Pièce 7 / 9".into(), 0, 1);
+        let [r] = wait(&engine, |e| match e {
+            Event::Found { rects, .. } => Some(rects),
+            Event::FindDone { .. } => panic!("numéro introuvable à {turn}"),
+            _ => None,
+        })[..] else { panic!() };
+        // À droite, en bas, et plus large que haut : dans le sens de lecture.
+        assert!(r.x1 > 0.8 && r.y0 > 0.8 && r.x1 < 1.0 && r.y1 < 1.0, "{turn} : {r:?}");
+        let [w, h] = if turn % 180 == 90 { [300.0, 200.0] } else { [200.0, 300.0] };
+        assert!(r.width() * w > 3.0 * r.height() * h, "{turn} : {r:?}");
+    }
+}
+
+#[test]
+fn several_pages_fit_on_a_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cinq.pdf");
+    sample(&path, &["Un", "Deux", "Trois", "Quatre", "Cinq"]);
+    std::fs::write(&path, pages::rotate(&path, &[1], 180).unwrap()).unwrap();
+    let four = compose::impose(&path, [2, 2], false).unwrap();
+    let words = texts(&four);
+    assert_eq!(words.len(), 2);
+    assert!(["Un", "Deux", "Trois", "Quatre"].iter().all(|w| words[0].contains(w)) && words[1].contains("Cinq"));
+    let out = dir.path().join("quatre.pdf");
+    std::fs::write(&out, four).unwrap();
+    let (image, _) = render(&out, 0, 800);
+    let ink = |x: std::ops::Range<u32>, y: std::ops::Range<u32>| {
+        image.enumerate_pixels().filter(|(a, b, p)| x.contains(a) && y.contains(b) && p.0[0] < 90).count()
+    };
+    // « Un » en haut de la première case ; « Deux », retourné, en bas de la deuxième.
+    let half = image.height() / 2;
+    assert!(ink(0..400, 0..half / 2) > 20 && ink(0..400, half / 2..half) == 0);
+    assert!(ink(400..800, 0..half / 2) == 0 && ink(400..800, half / 2..half) > 20);
+
+    let sheet = texts(&compose::impose(&path, [4, 5], true).unwrap());
+    assert!(sheet.len() == 1 && sheet[0].contains("Cinq") && sheet[0].contains('5'));
+    assert_eq!(texts(&compose::blank(compose::A4, 3).unwrap()), ["", "", ""]);
+}
+
+#[test]
+fn copied_pages_are_pasted_into_another_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.pdf"), dir.path().join("b.pdf"));
+    sample(&a, &["Un", "Deux", "Trois"]);
+    sample(&b, &["Alpha", "Beta"]);
+    let copied = pages::extract(&a, &[0, 2]).unwrap();
+    assert_eq!(texts(&pages::insert_pages(&b, &copied, 1).unwrap()), ["Alpha", "Un", "Trois", "Beta"]);
 }

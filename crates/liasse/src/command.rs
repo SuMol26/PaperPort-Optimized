@@ -108,6 +108,17 @@ pub enum Command {
     Sharpen,
     Resize,
     Update,
+    NumberPages,
+    CopyPages,
+    PastePages,
+    ChoosePages,
+    ChooseAll,
+    ChooseOdd,
+    ChooseEven,
+    FourUp,
+    ContactSheet,
+    BlankPdf,
+    Compose,
 }
 
 pub struct Spec {
@@ -207,6 +218,17 @@ impl Command {
             Options => ("Options du bureau", ph::GEAR_SIX, "Taille du texte, couleurs, numérisation", None),
             Close => ("Fermer", ph::X_SQUARE, "Fermer ce document. La croix de la fenêtre fait pareil", Some((CTRL, Key::W))),
             Update => ("Mettre à jour", ph::CLOUD_ARROW_DOWN, "Installer la dernière version de Liasse, puis la rouvrir", None),
+            NumberPages => ("Numéroter", ph::LIST_NUMBERS, "Écrire un numéro sur chaque page", None),
+            CopyPages => ("Copier la page", ph::COPY_SIMPLE, "Copier les pages choisies, pour les coller dans un autre document (Ctrl+C)", None),
+            PastePages => ("Coller la page", ph::CLIPBOARD_TEXT, "Coller les pages copiées après la page affichée (Ctrl+V)", None),
+            ChoosePages => ("Choisir", ph::CHECKS, "Choisir plusieurs pages à la fois", None),
+            ChooseAll => ("Toutes les pages", ph::CHECKS, "Choisir toutes les pages", None),
+            ChooseOdd => ("Pages impaires", ph::NUMBER_CIRCLE_ONE, "Choisir les pages 1, 3, 5…", None),
+            ChooseEven => ("Pages paires", ph::NUMBER_CIRCLE_TWO, "Choisir les pages 2, 4, 6…", None),
+            FourUp => ("Quatre pages en une", ph::GRID_FOUR, "Créer un PDF avec quatre pages par feuille", None),
+            ContactSheet => ("Planche de vignettes", ph::GRID_NINE, "Créer un PDF qui montre toutes les pages en petit", None),
+            BlankPdf => ("PDF vide", ph::FILE_PLUS, "Créer un document vide dans ce dossier", None),
+            Compose => ("Mettre en page", ph::LAYOUT, "Quatre pages en une, ou planche de vignettes", None),
             Retouch => ("Retoucher", ph::MAGIC_WAND, "Améliorer et nettoyer des pages numérisées", None),
             Enhance => ("Améliorer", ph::SPARKLE, "Fond blanc et texte bien noir, sans rien régler", None),
             Straighten => ("Redresser", ph::PARALLELOGRAM, "Remettre le texte à l'horizontale", None),
@@ -234,8 +256,8 @@ impl Command {
         let [r, g, b] = match self {
             NewFolder | AddRoot | Reveal | ToggleFolders | ManageFolders | Explorer | CopyTo | MoveTo | ToolHighlight | ToolNote => [0xFF, 0xC4, 0x3D],
             Quit | Close | ToolErase | ToolKeep | CleanEdges | Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
-            Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow | Update => [0x4F, 0xB8, 0x6B],
-            ToolCrop | TrimMargins | FillHoles | Despeckle | Stack | Unstack | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
+            Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow | Update | PastePages | BlankPdf => [0x4F, 0xB8, 0x6B],
+            ToolCrop | TrimMargins | FillHoles | Despeckle | Stack | Unstack | NumberPages | CopyPages | FourUp | ContactSheet | Compose | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
             Straighten | Undo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
             Retouch | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
             _ => [0x6F, 0xAE, 0xF0],
@@ -361,7 +383,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
             groups: &[
                 &[One(Rename)],
                 &[One(CopyTo), One(MoveTo), One(Duplicate)],
-                &[One(Stack), One(Unstack)],
+                &[One(Stack), One(Unstack), Menu(Compose, &[FourUp, ContactSheet])],
                 &[One(RotateLeft), One(RotateRight), One(Rotate180), One(ToPdf)],
                 &[Menu(Retouch, RETOUCH)],
             ],
@@ -369,7 +391,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
         TabSpec {
             tab: Tab::Tools,
             name: "Outils",
-            groups: &[&[One(ManageFolders), One(NewFolder)], &[One(Explorer), One(Reveal)]],
+            groups: &[&[One(ManageFolders), One(NewFolder), One(BlankPdf)], &[One(Explorer), One(Reveal)]],
         },
         TabSpec { tab: Tab::Help, name: "Aide", groups: &[&[One(Update), One(About)]] },
     ]
@@ -386,6 +408,7 @@ pub const VIEWER_TABS: &[TabSpec] = {
             groups: &[
                 &[One(RotateLeft), One(RotateRight), One(Rotate180)],
                 &[One(MovePageUp), One(MovePageDown), One(InsertPages), One(ExtractPages), One(DeletePages)],
+                &[Menu(ChoosePages, &[ChooseAll, ChooseOdd, ChooseEven]), One(CopyPages), One(PastePages), One(NumberPages)],
             ],
         },
         TabSpec {
