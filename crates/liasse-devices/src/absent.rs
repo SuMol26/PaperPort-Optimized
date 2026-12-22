@@ -1,5 +1,25 @@
 //! Hors de Windows : rien à trouver, rien à commander.
 
+pub mod mail {
+    use std::path::PathBuf;
+
+    use anyhow::{Result, bail};
+
+    use crate::Mail;
+
+    pub fn ready() -> bool {
+        false
+    }
+
+    pub fn compose(_mail: &Mail, _files: &[PathBuf]) -> Result<()> {
+        bail!("Le courriel demande Windows.")
+    }
+
+    pub fn program(_name: &str) -> Option<PathBuf> {
+        None
+    }
+}
+
 pub mod net {
     use anyhow::{Result, bail};
 

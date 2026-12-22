@@ -19,6 +19,8 @@ use liasse_devices::{Word, ocr};
 use pdfium_render::prelude::*;
 
 use crate::annot::Existing;
+use crate::forms::{self, Field};
+use crate::convert::{self, Placed, Sheet};
 use crate::geom::{PageGeom, Rect};
 use crate::index::{Hit, Index, Record, Rules, Unread};
 use crate::library::{Kind, Stamp, walk};
@@ -50,6 +52,7 @@ pub struct DocInfo {
     pub sizes: Vec<[f32; 2]>,
     pub info: Info,
     pub marks: Vec<Mark>,
+    pub fields: Vec<Field>,
 }
 
 /// Signet d'un PDF.
@@ -105,6 +108,14 @@ pub enum Event {
     Reading { left: usize, ready: bool },
 }
 
+/// Même document, à plusieurs endroits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Twins {
+    /// Fichiers identiques, et pas seulement leur texte.
+    pub exact: bool,
+    pub paths: Vec<PathBuf>,
+}
+
 /// Lit le texte d'une image.
 pub type ReadPage = Box<dyn FnMut(&RgbImage) -> Result<Vec<Word>>>;
 
@@ -117,6 +128,7 @@ pub struct SearchQuery {
 
 enum Job {
     Open { path: PathBuf, stamp: Stamp, password: Option<String> },
+    Forget { path: PathBuf },
     Text { path: PathBuf, stamp: Stamp, page: usize, area: Option<Rect> },
     Release { path: PathBuf, done: Sender<()> },
     /// Relit un PDF, et le réécrit au propre si `rewrite`.
@@ -124,6 +136,8 @@ enum Job {
     /// Première page approchée d'un document de bureautique.
     Preview { key: ThumbKey, pdf: Vec<u8> },
     Sizes { path: PathBuf, stamp: Stamp, reply: Sender<Result<Vec<[f32; 2]>>> },
+    /// Mots d'une page, avec leur place et leur style.
+    Placed { path: PathBuf, stamp: Stamp, page: usize, reply: Sender<Result<Vec<Placed>>> },
     Render { path: PathBuf, stamp: Stamp, page: usize, width: u32, notes: bool, reply: Sender<Result<RgbaImage>> },
 }
 
@@ -372,6 +386,11 @@ impl Engine {
         self.shared.wake.notify_all();
     }
 
+    /// Efface les images gardées d'un document, qui vient d'être protégé.
+    pub fn forget(&self, path: PathBuf) {
+        self.job(Job::Forget { path });
+    }
+
     pub fn open(&self, path: PathBuf, stamp: Stamp, password: Option<String>) {
         self.job(Job::Open { path, stamp, password });
     }
@@ -413,6 +432,39 @@ impl Engine {
         Ok(DynamicImage::from(answer.recv()??).into_rgb8())
     }
 
+    /// Contenu d'un document, pour en faire un fichier Word, Excel ou texte. Une page
+    /// numérisée est lue à cet instant si elle ne l'a pas encore été.
+    pub fn sheets(&self, path: &Path, stamp: Stamp) -> Result<Vec<Sheet>> {
+        let known: HashMap<usize, Vec<Word>> = self.scanned_words(path, stamp)?.into_iter().collect();
+        let image = Kind::of(path) == Kind::Image;
+        let sizes = self.sizes(path, stamp)?;
+        let mut sheets = Vec::new();
+        for (page, &size) in sizes.iter().enumerate() {
+            // Une photo n'a pas de taille à elle : celle d'une feuille.
+            let size = if image { size.map(|v| v * 595.0 / size[0].min(size[1])) } else { size };
+            let mut words = Vec::new();
+            if !image {
+                let (reply, answer) = crossbeam_channel::bounded(1);
+                self.job(Job::Placed { path: path.into(), stamp, page, reply });
+                words = answer.recv()??;
+            }
+            let mut picture = None;
+            if words.is_empty() {
+                let drawn = self.draw(path, stamp, page, (size[0] / 72.0 * 200.0) as u32, true)?;
+                let read = match known.get(&page) {
+                    Some(read) => read.clone(),
+                    None => liasse_devices::read_image(drawn.clone()).unwrap_or_default(),
+                };
+                words = convert::placed(&read, size);
+                if words.is_empty() {
+                    picture = Some(images::to_format(drawn.into(), image::ImageFormat::Jpeg)?);
+                }
+            }
+            sheets.push(Sheet { size, words, picture });
+        }
+        Ok(sheets)
+    }
+
     /// Mots lus sur chaque page numérisée d'un document.
     pub fn scanned_words(&self, path: &Path, stamp: Stamp) -> Result<Vec<(usize, Vec<Word>)>> {
         Index::open(&self.index)?.all_words(path, stamp)
@@ -431,6 +483,35 @@ impl Engine {
             *count.entry(hit.path.parent()?).or_default() += 1;
         }
         count.into_iter().max_by_key(|(folder, n)| (*n, std::cmp::Reverse(*folder))).map(|(folder, _)| folder.into())
+    }
+
+    pub fn dues(&self, roots: &[PathBuf], from: naming::Day, to: naming::Day) -> Result<Vec<(PathBuf, naming::Day)>> {
+        Index::open(&self.index)?.dues(roots, from, to)
+    }
+
+    /// Documents présents plusieurs fois : d'abord les copies exactes, puis ceux qui ont le même texte.
+    pub fn twins(&self, roots: &[PathBuf]) -> Result<Vec<Twins>> {
+        let alike = Index::open(&self.index)?.alike(roots)?;
+        let mut found = Vec::new();
+        for group in alike.sizes {
+            let mut same: HashMap<_, Vec<PathBuf>> = HashMap::new();
+            for path in group {
+                // Un fichier resté en ligne serait téléchargé pour rien.
+                if let Some(print) = library::on_disk(&path).then(|| library::fingerprint(&path).ok()).flatten() {
+                    same.entry(print).or_default().push(path);
+                }
+            }
+            found.extend(same.into_values().filter(|g| g.len() > 1).map(|paths| Twins { exact: true, paths }));
+        }
+        for mut paths in alike.texts {
+            paths.retain(|p| p.exists());
+            let known = |t: &Twins| paths.iter().all(|p| t.paths.contains(p));
+            if paths.len() > 1 && !found.iter().any(known) {
+                found.push(Twins { exact: false, paths });
+            }
+        }
+        found.sort_by(|a, b| (!a.exact, &a.paths).cmp(&(!b.exact, &b.paths)));
+        Ok(found)
     }
 
     /// Dit si un PDF s'ouvre et se dessine. Attend la réponse. Un PDF protégé est supposé bon.
@@ -808,7 +889,13 @@ impl PdfWorker {
                 }
                 PdfWork::Thumb(key) => {
                     let made = guard(|| self.thumb(&key));
-                    finish_thumb(&shared, &self.cache, key, made);
+                    if self.passwords.contains_key(&key.path) {
+                        // L'image d'un document protégé ne reste pas sur le disque.
+                        let (image, pages) = made.map_or_else(|e| (Err(e.to_string()), 0), |(image, pages)| (Ok(image), pages));
+                        shared.send(Event::Thumb { key, image, pages });
+                    } else {
+                        finish_thumb(&shared, &self.cache, key, made);
+                    }
                 }
                 PdfWork::Find(path, stamp, query, rules, page, last) => {
                     if let Ok(rects) = guard(|| self.find(&path, stamp, &query, rules, page))
@@ -834,7 +921,7 @@ impl PdfWorker {
                 }
                 let result = if Kind::of(&path) == Kind::Image {
                     guard(|| images::page_sizes(&path))
-                        .map(|sizes| DocInfo { sizes, info: Info::default(), marks: Vec::new() })
+                        .map(|sizes| DocInfo { sizes, info: Info::default(), marks: Vec::new(), fields: Vec::new() })
                         .map_err(|e| OpenError::Other(e.to_string()))
                 } else {
                     self.open_document(&path, stamp)
@@ -875,6 +962,9 @@ impl PdfWorker {
                 });
                 let _ = reply.send(sizes);
             }
+            Job::Placed { path, stamp, page, reply } => {
+                let _ = reply.send(guard(|| placed(&self.document(&path, stamp)?.pages().get(page as PdfPageIndex)?)));
+            }
             Job::Render { path, stamp, page, width, notes, reply } => {
                 let image = guard(|| {
                     let page = self.document(&path, stamp)?.pages().get(page as PdfPageIndex)?;
@@ -899,6 +989,7 @@ impl PdfWorker {
                 });
                 let _ = reply.send(checked);
             }
+            Job::Forget { path } => drop(self.cache.forget(&path)),
             Job::Release { path, done } => {
                 self.docs.retain(|(p, ..)| *p != path);
                 if let Some(current) = self.indexing.take_if(|i| i.path == path) {
@@ -911,9 +1002,13 @@ impl PdfWorker {
     }
 
     fn load(&self, path: &Path) -> Result<PdfDocument<'static>, OpenError> {
+        self.load_with(path, self.passwords.get(path).map(String::as_str))
+    }
+
+    fn load_with(&self, path: &Path, password: Option<&str>) -> Result<PdfDocument<'static>, OpenError> {
         let pdfium = pdfium::get().map_err(|e| OpenError::Other(e.to_string()))?;
         pdfium
-            .load_pdf_from_file(path, self.passwords.get(path).map(String::as_str))
+            .load_pdf_from_file(path, password)
             .map_err(|e| match e {
                 PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => OpenError::Password,
                 PdfiumError::IoError(e) => OpenError::Other(e.to_string()),
@@ -957,7 +1052,9 @@ impl PdfWorker {
                 .iter()
                 .map(|r| [r.width().value.max(1.0), r.height().value.max(1.0)])
                 .collect();
-            Ok(DocInfo { sizes, info: info(doc), marks: marks(doc) })
+            // Lu à part, et seulement s'il y a un formulaire : ce second lecteur est plus lent.
+            let fields = doc.form().and_then(|_| forms::fields(path).ok()).unwrap_or_default();
+            Ok(DocInfo { sizes, info: info(doc), marks: marks(doc), fields })
         })
         .map_err(|e| OpenError::Other(e.to_string()))
     }
@@ -1044,7 +1141,8 @@ impl PdfWorker {
         }
         let mut record = Record { pages: 1, ..Default::default() };
         if Kind::of(&path) == Kind::Pdf
-            && let Ok(doc) = self.load(&path)
+            // Sans mot de passe, même connu : l'index garderait en clair le texte d'un document protégé.
+            && let Ok(doc) = self.load_with(&path, None)
         {
             let info = info(&doc);
             record.title = info.title;
@@ -1159,6 +1257,48 @@ fn render(page: &PdfPage, config: PdfRenderConfig) -> Result<RgbaImage> {
 }
 
 /// `PdfPageText::all` suppose que la page commence en (0, 0) : faux dès qu'elle est recadrée.
+/// Mots d'une page dans l'ordre du fichier, avec leur place, leur taille et leur graisse.
+fn placed(page: &PdfPage) -> Result<Vec<Placed>> {
+    let geom = geometry(page)?;
+    let [w, h] = geom.display_size();
+    let text = page.text()?;
+    let mut words: Vec<Placed> = Vec::new();
+    let mut open = false;
+    for char in text.chars().iter() {
+        let Some(letter) = char.unicode_char().filter(|c| !c.is_whitespace() && !c.is_control()) else {
+            open = false;
+            continue;
+        };
+        let Ok(area) = char.loose_bounds() else { continue };
+        let area = geom.rect_to_view(rect(&area));
+        let area = Rect { x0: area.x0 * w, y0: area.y0 * h, x1: area.x1 * w, y1: area.y1 * h };
+        let size = char.scaled_font_size().value.abs();
+        // Des mots peuvent se suivre sans espace entre eux, mais plus loin ou plus bas.
+        let next = words.last_mut().filter(|last| {
+            let near = area.x0 - last.area.x1 < 0.25 * size && area.x1 > last.area.x0;
+            open && near && (area.y0 - last.area.y0).abs() < 0.5 * size
+        });
+        match next {
+            Some(word) => {
+                word.text.push(letter);
+                word.area = Rect::from_points(
+                    [word.area.x0.min(area.x0), word.area.y0.min(area.y0)],
+                    [word.area.x1.max(area.x1), word.area.y1.max(area.y1)],
+                );
+            }
+            None => {
+                let name = char.font_name().to_lowercase();
+                let bold = name.contains("bold") || name.contains("black") || char.font_is_bold_reenforced();
+                let italic = name.contains("italic") || name.contains("oblique") || char.font_is_italic();
+                let size = if size > 0.5 { size } else { area.height() };
+                words.push(Placed { text: letter.into(), area, size, bold, italic });
+            }
+        }
+        open = true;
+    }
+    Ok(words)
+}
+
 fn text_inside(text: &PdfPageText, area: Rect) -> String {
     text.inside_rect(PdfRect::new_from_values(area.y0, area.x0, area.y1, area.x1))
 }

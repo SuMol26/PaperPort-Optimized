@@ -1841,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "liasse"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1867,10 +1867,11 @@ dependencies = [
 
 [[package]]
 name = "liasse-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
+ "getrandom",
  "image",
  "liasse-devices",
  "lopdf",
@@ -1889,7 +1890,7 @@ dependencies = [
 
 [[package]]
 name = "liasse-devices"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "image",
@@ -1901,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "liasse-paint"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "egui",
 ]

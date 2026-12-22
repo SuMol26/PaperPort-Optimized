@@ -2,11 +2,12 @@
 //! Chaque opération qui modifie des fichiers passe par [`History`] et peut être annulée.
 
 use std::fs;
-use std::io::Write;
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -122,6 +123,22 @@ fn online_only(_: &fs::Metadata) -> bool {
 }
 
 /// Lire ce fichier ne télécharge rien.
+/// Empreinte du contenu d'un fichier.
+pub fn fingerprint(path: &Path) -> io::Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    let mut file = io::BufReader::with_capacity(1 << 16, fs::File::open(path)?);
+    loop {
+        let bytes = file.fill_buf()?;
+        if bytes.is_empty() {
+            break;
+        }
+        hash.update(bytes);
+        let read = bytes.len();
+        file.consume(read);
+    }
+    Ok(hash.finalize().into())
+}
+
 pub fn on_disk(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| !online_only(&meta))
 }

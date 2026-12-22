@@ -335,6 +335,145 @@ fn closing_a_document_keeps_the_desktop_and_writes_the_last_annotation() {
 }
 
 #[test]
+fn a_form_is_filled_with_the_keyboard_and_the_mouse() {
+    let mut s = Session::start();
+    let path = s.docs.join("alpha.pdf");
+    let mut doc = Document::load(&path).unwrap();
+    let page = doc.page_iter().next().unwrap();
+    let mut fields = Vec::new();
+    for (i, name) in ["nom", "ville", "accord"].into_iter().enumerate() {
+        let y = 270 - 25 * i as i64;
+        let kind = if name == "accord" { "Btn" } else { "Tx" };
+        let field = dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => kind, "T" => lopdf::text_string(name),
+            "Rect" => vec![20.into(), y.into(), if kind == "Btn" { 40 } else { 160 }.into(), (y + 20).into()],
+        };
+        fields.push(Object::from(doc.add_object(field)));
+    }
+    doc.get_dictionary_mut(page).unwrap().set("Annots", fields.clone());
+    doc.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => fields });
+    doc.save(&path).unwrap();
+
+    s.open("alpha");
+    s.until("le champ", |s| s.ui.query_by_label("nom").is_some());
+    s.click("nom");
+    s.ui.event(Event::Text("Zoé".into()));
+    s.ui.run_steps(2);
+    // Tab garde ce qui est écrit et passe au champ suivant.
+    s.ui.key_press(Key::Tab);
+    s.ui.run_steps(4);
+    s.ui.event(Event::Text("Liège".into()));
+    s.ui.run_steps(2);
+    s.click("accord");
+    let filled = |s: &Session| {
+        let fields = liasse_core::forms::fields(&s.docs.join("alpha.pdf")).unwrap_or_default();
+        fields.iter().map(|f| (f.value.clone(), f.on)).collect::<Vec<_>>()
+    };
+    s.until("les valeurs", |s| s.app().busy.is_none() && filled(s).len() == 3 && filled(s)[2].1);
+    assert_eq!(filled(&s)[..2], [("Zoé".into(), false), ("Liège".into(), false)]);
+}
+
+#[test]
+fn a_password_is_set_and_removed_from_the_window() {
+    let mut s = Session::start();
+    let path = s.docs.join("alpha.pdf");
+    s.open("alpha");
+    let fields = |s: &mut Session, labels: &[&str], text: &str| {
+        for label in labels {
+            s.click(label);
+            s.ui.event(Event::Text(text.into()));
+            s.ui.run_steps(2);
+        }
+    };
+    s.click("Édition");
+    s.click("Mot de passe");
+    s.until("la fenêtre", |s| s.ui.query_by_label("Protéger").is_some());
+    fields(&mut s, &["Mot de passe pour ouvrir le document", "Le même, encore une fois"], "été 26");
+    s.click("Protéger");
+    s.idle();
+    assert!(liasse_core::protect::is_protected(&path).unwrap());
+    // Le document reste ouvert, sans redemander ce qui vient d'être choisi.
+    s.until("les pages", |s| s.viewer().is_some_and(Viewer::ready));
+
+    s.click("Mot de passe");
+    s.until("la fenêtre", |s| s.ui.query_by_label("Retirer").is_some());
+    fields(&mut s, &["Mot de passe actuel"], "été 26");
+    s.click("Retirer");
+    s.idle();
+    assert!(!liasse_core::protect::is_protected(&path).unwrap());
+}
+
+#[test]
+fn the_simple_mode_keeps_a_few_big_buttons() {
+    let mut s = Session::start();
+    s.click("Aide");
+    s.click("Mode simplifié");
+    assert!(s.ui.query_by_label("Outils").is_none());
+    s.click("alpha");
+    s.click("Ouvrir");
+    s.until("document ouvert", |s| s.viewer().is_some_and(Viewer::ready));
+    s.click("Après");
+    s.until("la page suivante", |s| s.viewer().unwrap().current == 1);
+    // Tous les boutons tiennent dans la fenêtre, même en très grand.
+    s.app_mut().set_scale(1.5);
+    s.ui.run_steps(4);
+    let back = s.ui.get_by_label("Tout voir").rect();
+    assert!(back.right() <= 800.0 && back.width() > 60.0, "{back:?}");
+    s.click("Tout voir");
+    assert!(s.ui.query_by_label("Annotation").is_some());
+}
+
+#[test]
+fn dates_to_pay_are_announced_then_settled() {
+    let mut s = Session::start();
+    let day = chrono::Local::now().date_naive() + chrono::Days::new(3);
+    sample(&s.docs.join("eau.pdf"), &[&format!("A payer avant le {}", day.format("%d/%m/%Y"))]);
+    s.click("Actualiser");
+    s.until("le bandeau", |s| s.ui.query_by_label("Plus tard").is_some());
+    s.click("Voir");
+    s.click("C'est fait");
+    assert!(s.app().settings.reminders[0].done);
+    assert!(s.ui.query_by_label("C'est fait").is_none());
+    s.click("Fermer");
+
+    s.click("beta");
+    s.click("Outils");
+    s.click("Rappel");
+    s.click("Garder");
+    let reminder = &s.app().settings.reminders[1];
+    assert_eq!((reminder.path.file_name().unwrap().to_str(), reminder.done), (Some("beta.pdf"), false));
+}
+
+#[test]
+fn a_copy_is_found_and_deleted_but_never_the_last_one() {
+    let mut s = Session::start();
+    let copy = s.docs.join("copie.pdf");
+    std::fs::copy(s.docs.join("alpha.pdf"), &copy).unwrap();
+    s.click("Actualiser");
+    s.until("la copie", |s| s.ui.query_by_label("copie").is_some() && s.app().indexing == 0);
+    s.click("Outils");
+    s.until("les deux copies", |s| s.app().engine.twins(std::slice::from_ref(&s.docs)).unwrap().len() == 1);
+    s.click("Doublons");
+    s.until("la liste", |s| s.ui.query_by_label("Copies exactes").is_some());
+    s.ui.query_all_by_label("Supprimer").last().unwrap().click();
+    s.ui.run_steps(3);
+    s.idle();
+    assert_eq!([copy.exists(), s.docs.join("alpha.pdf").exists()], [false, true]);
+    assert!(s.ui.query_by_label("Copies exactes").is_none());
+}
+
+#[test]
+fn help_finds_a_button_and_shows_its_tab() {
+    let mut s = Session::start();
+    s.ui.key_press(Key::F1);
+    s.ui.run_steps(3);
+    s.ui.event(Event::Text("réparer".into()));
+    s.ui.run_steps(3);
+    s.click("Onglet Outils");
+    assert!(s.ui.query_by_label("Réparer un PDF").is_some());
+}
+
+#[test]
 fn a_document_already_open_is_not_opened_twice() {
     let mut s = Session::start();
     let (alpha, beta) = (s.docs.join("alpha.pdf"), s.docs.join("beta.pdf"));
@@ -396,6 +535,22 @@ fn a_scan_takes_the_name_and_folder_found_in_its_text() {
     s.click("Terminé : enregistrer");
     s.idle();
     assert!(folder.join("Facture EDF, mars 2026.pdf").exists());
+}
+
+#[test]
+fn a_refused_scan_offers_the_scanner_window_and_the_details() {
+    use crate::devices::News;
+    let mut s = Session::start();
+    let page = pages::scanned_page(image::GrayImage::from_pixel(83, 117, image::Luma([0])).into(), 10).unwrap();
+    s.app_mut().receive_page(page);
+    assert!(s.ui.query_by_label("Copier les détails de l'erreur").is_none());
+    s.app_mut().device_news(News::Scanned(Err("Le scanner a refusé.".into())));
+    s.ui.run_steps(3);
+    assert!(s.ui.query_by_label("Essayer avec la fenêtre du scanner").is_some());
+    s.click("Copier les détails de l'erreur");
+    s.ui.run_steps(3);
+    // Les pages déjà reçues restent là.
+    assert!(s.ui.query_by_label("1 page numérisée.").is_some());
 }
 
 /// Une fenêtre sans écran, dessinée par `liasse-paint` comme la vraie.
@@ -714,4 +869,26 @@ fn an_annotation_is_changed_copied_and_hidden() {
     s.until("la copie", |_| text(1).is_some());
     s.click("Masquer");
     assert!(s.viewer().unwrap().hide_notes);
+}
+
+#[test]
+fn a_document_is_sent_to_word_and_undone() {
+    let mut s = Session::start();
+    std::fs::write(s.docs.join("alpha.docx"), b"deja la").unwrap();
+    s.click("alpha");
+    s.click("Objet");
+    s.click("Convertir en Word");
+    s.idle();
+    // Le nom est pris : ce fichier-là n'est pas touché.
+    let word = s.until_file("alpha (2).docx");
+    assert!(std::fs::metadata(&word).unwrap().len() > 1000);
+    assert_eq!(std::fs::read(s.docs.join("alpha.docx")).unwrap(), b"deja la");
+    s.click("beta");
+    s.click("Envoyer vers Excel");
+    s.idle();
+    let excel = s.until_file("beta.xlsx");
+    s.ui.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    s.ui.run_steps(2);
+    s.idle();
+    assert!(word.exists() && !excel.exists());
 }

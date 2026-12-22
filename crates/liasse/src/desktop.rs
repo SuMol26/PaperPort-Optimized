@@ -271,9 +271,9 @@ fn drag(ui: &Ui, response: &egui::Response, paths: Vec<PathBuf>, name: &str) {
 }
 
 const ITEM_MENU: [&[Command]; 5] = [
-    &[Command::Open, Command::OpenExternal, Command::Reveal, Command::SaveAs],
+    &[Command::Open, Command::OpenExternal, Command::Reveal, Command::SaveAs, Command::Email],
     &[Command::Copy, Command::Cut, Command::CopyTo, Command::MoveTo],
-    &[Command::Stack, Command::Unstack, Command::ToPdf],
+    &[Command::Stack, Command::Unstack, Command::ToPdf, Command::ToWord, Command::ToExcel],
     &[Command::RotateLeft, Command::RotateRight],
     &[Command::Rename, Command::Properties, Command::WindowsProperties, Command::Duplicate, Command::Delete],
 ];
@@ -505,7 +505,7 @@ impl App {
     fn grid(&mut self, ui: &mut Ui) {
         const LABEL: f32 = 46.0;
         const GAP: f32 = 10.0;
-        let size = self.settings.thumb_size;
+        let size = self.settings.thumb();
         let cell = vec2(size, size + LABEL);
         let width = ui.available_width() - 12.0;
         let columns = (((width + GAP) / (cell.x + GAP)) as usize).max(1);

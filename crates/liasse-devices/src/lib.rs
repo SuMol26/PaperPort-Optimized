@@ -4,7 +4,7 @@
 //! Ailleurs que sous Windows, les mêmes fonctions existent et répondent qu'il n'y a rien.
 
 use std::path::PathBuf;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Mutex, PoisonError, RwLock};
 
 use image::DynamicImage;
 use serde::{Deserialize, Serialize};
@@ -12,12 +12,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use crate::windows::{net, ocr, paperport, preview, print, scan, shell};
+pub use crate::windows::{mail, net, ocr, paperport, preview, print, scan, shell};
 
 #[cfg(not(windows))]
 mod absent;
 #[cfg(not(windows))]
-pub use absent::{net, ocr, paperport, preview, print, scan, shell};
+pub use absent::{mail, net, ocr, paperport, preview, print, scan, shell};
 
 /// Dossier affiché par PaperPort.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +34,25 @@ pub fn set_ocr_language(tag: &str) {
     *OCR_LANGUAGE.write().unwrap_or_else(PoisonError::into_inner) = tag.to_owned();
 }
 
+static REPORT: Mutex<String> = Mutex::new(String::new());
+
+/// Déroulement de la dernière numérisation, pour comprendre un refus. Rien de son contenu.
+pub fn scan_report() -> String {
+    REPORT.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+#[cfg(windows)]
+fn clear_report() {
+    REPORT.lock().unwrap_or_else(PoisonError::into_inner).clear();
+}
+
+#[cfg(windows)]
+fn note(line: impl AsRef<str>) {
+    let mut report = REPORT.lock().unwrap_or_else(PoisonError::into_inner);
+    report.push_str(line.as_ref());
+    report.push('\n');
+}
+
 #[cfg(windows)]
 fn ocr_language() -> String {
     OCR_LANGUAGE.read().unwrap_or_else(PoisonError::into_inner).clone()
@@ -43,6 +62,14 @@ fn ocr_language() -> String {
 pub fn read_image(image: image::RgbImage) -> anyhow::Result<Vec<Word>> {
     let work = std::thread::spawn(move || ocr::Reader::open()?.read(&image));
     work.join().unwrap_or_else(|_| anyhow::bail!("La lecture du texte a échoué."))
+}
+
+/// Courriel à préparer. Sans destinataire, la personne le choisira.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mail {
+    pub to: String,
+    pub subject: String,
+    pub body: String,
 }
 
 /// Mot lu sur une image.

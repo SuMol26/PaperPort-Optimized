@@ -9,13 +9,18 @@ use image::RgbImage;
 use liasse_core::annot::{Annotation, Edit, Shape};
 use liasse_core::compose::{A4, Corner, Numbering};
 use liasse_core::export::{Export, Format, Ink};
+use liasse_core::engine::Twins;
 use liasse_core::library;
+use liasse_core::naming::Day;
 use liasse_core::pages::Info;
+use liasse_core::protect::Protection;
 use liasse_core::retouch::{self, Adjust, Op};
 
 use crate::app::{App, SCALES, text_style};
 use crate::command::Command;
 use crate::settings::{Profile, ThemeChoice};
+use crate::reminders::date_fields;
+use crate::send::Recipient;
 use crate::theme;
 use crate::viewer::Zoom;
 
@@ -33,10 +38,17 @@ pub enum Dialog {
     /// Réglages de numérisation à garder.
     SaveProfile { name: String },
     SaveAs { paths: Vec<PathBuf>, export: Export },
+    /// Personnes à qui écrire en un clic, et celle en cours d'ajout.
+    Recipients { paths: Vec<PathBuf>, new: Recipient },
     /// Texte d'une note ou d'un cadre, avant de le poser.
     AnnotationText { target: TextTarget, text: String },
     EditAnnotation { page: usize, index: usize, annotation: Annotation },
     About,
+    Dues,
+    Remind { path: PathBuf, day: Day },
+    /// Absents le temps de comparer.
+    Duplicates { found: Option<Vec<Twins>> },
+    Help { ask: String },
     /// Gestionnaire de dossiers.
     Folders,
     PageNumber { number: String },
@@ -46,6 +58,8 @@ pub enum Dialog {
     Resize { paths: Vec<PathBuf>, percent: f32 },
     Adjust(Box<Adjusting>),
     Number { path: PathBuf, pages: Vec<usize>, numbering: Numbering },
+    /// `locked` est inconnu le temps de lire le fichier.
+    Password { path: PathBuf, locked: Option<bool>, new: Protection, again: String, current: String, limits: bool },
     BlankPdf { folder: PathBuf, name: String, size: usize, turned: bool, count: usize },
 }
 
@@ -154,11 +168,21 @@ impl App {
         let response = Modal::new(Id::unique("dialogue"));
         let frame = egui::Frame::window(&ctx.global_style()).inner_margin(18);
         let response = response.frame(frame).show(ctx, |ui| {
-            ui.set_width(if matches!(dialog, Dialog::Adjust(_)) { 610.0 } else { 380.0 });
+            let width = match dialog {
+                Dialog::Adjust(_) => 610.0,
+                Dialog::Help { .. } | Dialog::Dues | Dialog::Duplicates { .. } => 560.0,
+                _ => 380.0,
+            };
+            // En grand, l'interface laisse moins de place dans la même fenêtre.
+            ui.set_width(f32::min(width, ctx.content_rect().width() - 60.0));
             match dialog {
                 Dialog::Folders => self.folder_manager(ui),
                 Dialog::Options => self.options(ui),
+                Dialog::Dues => self.dues(ui),
+                Dialog::Duplicates { ref mut found } => self.duplicates(ui, found),
+                Dialog::Help { ref mut ask } => self.help(ui, ask),
                 Dialog::Capture => self.capture_assistant(ui),
+                Dialog::Recipients { ref paths, ref mut new } => self.recipients(ui, paths, new),
                 _ => body(ui, &mut dialog, &self.graphics, self.redraws.as_ref().map(|(_, times)| times.as_slice())),
             }
         });
@@ -220,6 +244,49 @@ impl App {
             if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
         })
         .inner
+    }
+
+    fn recipients(&mut self, ui: &mut egui::Ui, paths: &[PathBuf], new: &mut Recipient) -> Outcome {
+        ui.heading("Destinataires");
+        ui.label(if paths.is_empty() { "Choisissez un document, puis revenez ici pour l'envoyer en un clic." } else { "À qui envoyer ?" });
+        ui.add_space(4.0);
+        let (mut to, mut remove) = (None, None);
+        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+            for (i, person) in self.settings.recipients.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let text = egui::RichText::new(format!("{}  {}", ph::ENVELOPE_SIMPLE, person.label())).size(18.0);
+                    let button = egui::Button::new(text).min_size(egui::vec2(300.0, 40.0)).truncate();
+                    if ui.add_enabled(!paths.is_empty(), button).on_hover_text(&person.address).clicked() {
+                        to = Some(person.address.clone());
+                    }
+                    if ui.button(ph::X).on_hover_text("Retirer de cette liste").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+        });
+        if let Some(i) = remove {
+            self.settings.recipients.remove(i);
+        }
+        ui.add_space(6.0);
+        ui.label("Ajouter une personne");
+        ui.horizontal(|ui| {
+            let name = ui.add(egui::TextEdit::singleline(&mut new.name).hint_text("Nom").desired_width(110.0));
+            name.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Nom de la personne"));
+            let address = ui.add(egui::TextEdit::singleline(&mut new.address).hint_text("adresse@exemple.fr").desired_width(180.0));
+            address.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Adresse de courriel"));
+            if ui.add_enabled(new.valid(), egui::Button::new("Ajouter")).clicked() {
+                let mut added = std::mem::take(new);
+                added.address = added.address.trim().to_owned();
+                self.settings.recipients.push(added);
+            }
+        });
+        if let Some(to) = to {
+            self.email(paths.to_vec(), to);
+            return Outcome::Cancel;
+        }
+        ui.add_space(6.0);
+        if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
     }
 
     fn options(&mut self, ui: &mut egui::Ui) -> Outcome {
@@ -331,12 +398,18 @@ impl App {
                 let [w, h] = SIZES[size].1;
                 self.blank_pdf(folder, name, if turned { [h, w] } else { [w, h] }, count);
             }
+            Dialog::Password { path, locked: Some(true), current, .. } => self.unprotect(path, current),
+            Dialog::Password { path, new, limits, .. } => self.protect(path, if limits { new } else { Protection { open: new.open, ..Default::default() } }),
             Dialog::PageNumber { number } => {
                 if let (Some(viewer), Ok(number)) = (&mut self.viewer, number.trim().parse::<usize>()) {
                     viewer.go_to_page(number.saturating_sub(1));
                 }
             }
-            Dialog::Properties { .. } | Dialog::About | Dialog::Folders | Dialog::Options | Dialog::Capture => {}
+            Dialog::Remind { path, day } => {
+                self.decide(path, day, false);
+                self.toast("Rappel posé. Il est dans l'onglet Outils, « Échéances ».", false);
+            }
+            Dialog::Properties { .. } | Dialog::About | Dialog::Dues | Dialog::Duplicates { .. } | Dialog::Help { .. } | Dialog::Folders | Dialog::Options | Dialog::Capture | Dialog::Recipients { .. } => {}
         }
     }
 }
@@ -398,6 +471,15 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
                     ui.selectable_value(&mut export.format, format, name);
                 }
             });
+            ui.horizontal(|ui| {
+                for (format, name) in [(Format::Word, "Word"), (Format::Excel, "Excel"), (Format::Text, "Texte"), (Format::Csv, "CSV")] {
+                    ui.selectable_value(&mut export.format, format, name);
+                }
+            });
+            if export.format.is_text() {
+                ui.label("Le texte et les tableaux sont repris, pas la mise en page exacte. Un scan est d'abord lu.");
+                return buttons(ui, "Choisir l'emplacement…", true);
+            }
             ui.label("Couleurs");
             ui.horizontal(|ui| {
                 for (ink, name) in [(Ink::Same, "Sans changement"), (Ink::Gray, "Niveaux de gris"), (Ink::BlackAndWhite, "Noir et blanc")] {
@@ -509,6 +591,38 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             ui.checkbox(&mut numbering.total, "Ajouter le nombre de pages (3 / 12)");
             buttons(ui, "Numéroter", true)
         }
+        Dialog::Password { locked: None, .. } => {
+            ui.heading("Mot de passe");
+            ui.spinner();
+            if ui.button("Annuler").clicked() { Outcome::Cancel } else { Outcome::Stay }
+        }
+        Dialog::Password { locked: Some(true), current, .. } => {
+            ui.heading("Retirer le mot de passe");
+            ui.label("Ce document est protégé. Donnez son mot de passe : il s'ouvrira ensuite librement, et pourra être modifié.");
+            let enter = secret(ui, "Mot de passe actuel", current);
+            if enter && !current.is_empty() { Outcome::Accept } else { buttons(ui, "Retirer", !current.is_empty()) }
+        }
+        Dialog::Password { new, again, limits, .. } => {
+            ui.heading("Protéger par un mot de passe");
+            secret(ui, "Mot de passe pour ouvrir le document", &mut new.open);
+            secret(ui, "Le même, encore une fois", again);
+            ui.label("Notez-le bien : sans lui, plus personne ne pourra ouvrir ce document, pas même Liasse.");
+            ui.add_space(4.0);
+            ui.checkbox(limits, "Limiter aussi ce qui est permis");
+            if *limits {
+                ui.checkbox(&mut new.print, "Imprimer");
+                ui.checkbox(&mut new.copy, "Copier le texte et les images");
+                ui.checkbox(&mut new.change, "Modifier, annoter et remplir");
+                secret(ui, "Second mot de passe, pour lever ces limites", &mut new.master);
+                ui.label("Avec des limites seules, laissez vide le mot de passe d'ouverture.");
+            }
+            let wanted = if *limits { new.clone() } else { Protection { open: new.open.clone(), ..Default::default() } };
+            let problem = if new.open != *again { Some("Les deux mots de passe ne sont pas les mêmes.") } else { wanted.problem() };
+            if let Some(problem) = problem.filter(|_| !(new.open.is_empty() && again.is_empty() && !*limits)) {
+                ui.colored_label(theme::palette(ui.ctx()).error, problem);
+            }
+            buttons(ui, "Protéger", problem.is_none())
+        }
         Dialog::BlankPdf { name, size, turned, count, .. } => {
             ui.heading("PDF vide");
             let label = ui.label("Nom du document");
@@ -527,7 +641,13 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             buttons(ui, "Créer", !name.trim().is_empty())
         }
         // Traités par `App`, qui agit tout de suite.
-        Dialog::Folders | Dialog::Options | Dialog::Capture => Outcome::Cancel,
+        Dialog::Dues | Dialog::Duplicates { .. } | Dialog::Help { .. } | Dialog::Folders | Dialog::Options | Dialog::Capture | Dialog::Recipients { .. } => Outcome::Cancel,
+        Dialog::Remind { path, day } => {
+            ui.heading("Rappel");
+            ui.label(format!("À ne pas oublier : {}", library::name_of(path)));
+            let real = date_fields(ui, day);
+            buttons(ui, "Garder", real)
+        }
         Dialog::About => {
             ui.heading("Liasse");
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
@@ -554,6 +674,13 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
         }
     }
+}
+
+/// Champ dont le texte reste caché. Rend vrai quand Entrée le termine.
+fn secret(ui: &mut egui::Ui, label: &str, value: &mut String) -> bool {
+    let label = ui.label(label);
+    let edit = ui.add(egui::TextEdit::singleline(value).password(true).desired_width(f32::INFINITY)).labelled_by(label.id);
+    edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
 fn info_fields(ui: &mut egui::Ui, info: &mut Info) {

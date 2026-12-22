@@ -63,6 +63,8 @@ pub struct Capture {
     name: String,
     folder: PathBuf,
     error: Option<String>,
+    /// `error` vient du scanner, pas de l'enregistrement.
+    scan_failed: bool,
     /// Pages avant la dernière série : les rectos, quand on numérise l'autre face.
     before: usize,
     backs: bool,
@@ -92,6 +94,7 @@ impl Capture {
             finish,
             folder,
             error: None,
+            scan_failed: false,
             before: 0,
             backs: false,
             batches: 0,
@@ -263,13 +266,14 @@ impl App {
     pub fn scan_now(&mut self) {
         self.quick_failed = false;
         if self.settings.scanner.is_some() {
-            self.start_scan(false);
+            self.start_scan(false, false);
         } else {
             self.find_scanners(true);
         }
     }
 
-    fn start_scan(&mut self, backs: bool) {
+    /// `vendor` : passer cette fois par la fenêtre du scanner.
+    fn start_scan(&mut self, backs: bool, vendor: bool) {
         let (Some(scanner), Some(folder)) = (self.settings.scanner.clone(), self.desktop.folder.clone()) else { return };
         let notes = self.settings.notes_for(&folder).cloned();
         let settings = &self.settings;
@@ -283,7 +287,7 @@ impl App {
         capture.cancel = Arc::default();
         self.dialog = Some(Dialog::Capture);
         let (cancel, post, settings) = (capture.cancel.clone(), self.post.clone(), self.settings.scan);
-        let (own_dialog, owner) = (self.settings.scan_dialog, self.handle);
+        let (own_dialog, owner) = (vendor || self.settings.scan_dialog, self.handle);
         let finish = self.settings.finish;
         let (engine, roots) = (self.engine.clone(), self.settings.root_paths());
         let nameless = AtomicBool::new(self.settings.scan_name.from_content && capture.pages.is_empty());
@@ -323,7 +327,7 @@ impl App {
                 }
                 self.scanners.found = Some(found);
                 if next && self.settings.scanner.is_some() {
-                    self.start_scan(false);
+                    self.start_scan(false, false);
                 } else if next {
                     self.settings.pane = Pane::Scan;
                     self.quick_failed = true;
@@ -355,6 +359,7 @@ impl App {
                 if capture.backs && arrived {
                     capture.interleave();
                 }
+                capture.scan_failed = result.is_err();
                 capture.error = result.err().or(capture.error.take());
                 let error = capture.error.is_some();
                 if capture.pages.is_empty() && !error {
@@ -411,7 +416,7 @@ impl App {
     pub fn capture_saved(&mut self, result: Result<(), String>) {
         match (result, &mut self.capture) {
             (Ok(()), _) => self.end_capture(),
-            (Err(e), Some(capture)) if capture.saving => (capture.saving, capture.error) = (false, Some(e)),
+            (Err(e), Some(capture)) if capture.saving => (capture.saving, capture.scan_failed, capture.error) = (false, false, Some(e)),
             _ => {}
         }
     }
@@ -610,11 +615,19 @@ impl App {
         let flip = count > 0 && capture.batches == 1 && !glass;
         let (idle, named) = (!capture.saving, !capture.name.trim().is_empty());
         let (mut again, mut save, mut leave) = (None, false, false);
+        let (mut vendor, mut copied) = (false, false);
+        let refused = capture.scan_failed && capture.error.is_some();
         ui.add_enabled_ui(idle, |ui| {
             let wide = vec2(380.0, 34.0);
             let more = if count == 0 { "Réessayer" } else { "Numériser d'autres pages" };
             if ui.add(egui::Button::new(more).min_size(wide)).clicked() {
                 again = Some(false);
+            }
+            if refused && !self.settings.scan_dialog {
+                let own = egui::Button::new("Essayer avec la fenêtre du scanner").min_size(wide);
+                if ui.add(own).on_hover_text("Le programme du fabricant fera tous les réglages.").clicked() {
+                    (again, vendor) = (Some(false), true);
+                }
             }
             let other = egui::Button::new("Numériser l'autre face").min_size(wide);
             if flip && ui.add(other).on_hover_text("Retournez tout le paquet, puis remettez-le dans le chargeur.").clicked() {
@@ -622,10 +635,20 @@ impl App {
             }
             let done = egui::Button::new(RichText::new("Terminé : enregistrer").strong()).min_size(wide).fill(p.accent_soft);
             save = ui.add_enabled(count > 0 && named, done).clicked();
-            leave = ui.button("Abandonner").clicked();
+            ui.horizontal(|ui| {
+                leave = ui.button("Abandonner").clicked();
+                if refused && ui.button("Copier les détails de l'erreur").clicked() {
+                    let error = capture.error.as_deref().unwrap_or_default();
+                    ui.ctx().copy_text(format!("{error}\n{}", liasse_devices::scan_report()));
+                    copied = true;
+                }
+            });
         });
+        if copied {
+            self.toast("Détails copiés. Vous pouvez les coller dans un message.", false);
+        }
         if let Some(backs) = again {
-            self.start_scan(backs);
+            self.start_scan(backs, vendor);
         } else if save {
             self.save_capture();
         } else if leave && count == 0 {

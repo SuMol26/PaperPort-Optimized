@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **81 faites, 21 en partie, 31 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **87 faites, 22 en partie, 24 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -31,7 +31,7 @@ pour les options absentes de l'édition SE.
 | Raccourcis clavier personnalisables, et reprise de ceux de PaperPort | ⬜ |  |
 | Thèmes de couleurs supplémentaires | ⬜ |  |
 | Bureau en deux parties, espaces de travail et signets | ⬜ | Édition Professional |
-| Aide intégrée et guides | ⬜ |  |
+| Aide intégrée et guides | ✅ | F1 : gestes courants expliqués, et recherche d'un bouton par son usage |
 
 ## Dossiers
 
@@ -143,14 +143,14 @@ pour les options absentes de l'édition SE.
 
 | Option | État | Remarque |
 |---|---|---|
-| Choix du scanner (TWAIN, WIA, ISIS) et assistant de test | 🟡 | WIA, celui que Windows fournit ; pas encore essayé avec un vrai scanner |
-| Numériser maintenant, assistant de capture, recto verso | 🟡 | Pas encore essayé avec un vrai scanner |
+| Choix du scanner (TWAIN, WIA, ISIS) et assistant de test | 🟡 | WIA, celui que Windows fournit ; refusé par un premier vrai scanner, correction à confirmer |
+| Numériser maintenant, assistant de capture, recto verso | 🟡 | Refusé par un premier vrai scanner ; réessaie maintenant avec des réglages plus simples, à confirmer |
 | Cinq profils fournis et leurs réglages | ✅ |  |
 | Créer et supprimer des profils | ✅ |  |
 | Mode, résolution, taille, orientation, filtre, luminosité, contraste | 🟡 | Pas les filtres de couleur |
 | Nom automatique : préfixe, suffixe, séparateur, aperçu | ✅ | Préfixe, date, heure, aperçu ; ou nom proposé d'après le texte |
 | Une page par fichier, page blanche comme séparateur, pages blanches retirées | ✅ |  |
-| Sortie vers image, PDF, Word, Excel ou texte | 🟡 | PDF ; les autres formats par « Enregistrer sous » |
+| Sortie vers image, PDF, Word, Excel ou texte | ✅ | PDF directement ; les autres formats par « Enregistrer sous » ou « Envoyer vers » |
 | Boutons physiques du scanner, appareils photo | 🟡 | Bouton relié par Windows, pas encore essayé sur un vrai scanner ; pas les appareils photo |
 | ScanDirect, numérisation sans ouvrir le bureau | ✅ | Raccourci « Numériser » |
 
@@ -177,7 +177,7 @@ pour les options absentes de l'édition SE.
 | Copier ou afficher le texte d'une image | ✅ | Par la reconnaissance de texte de Windows, sur l'ordinateur |
 | PDF image avec recherches | ✅ | À la numérisation, ou « Écrire le texte lu » |
 | Choix de la langue (environ 120) | ✅ | Parmi celles installées dans Windows |
-| Sortie Word, Excel, RTF, HTML, WordPerfect, texte, CSV | ⬜ |  |
+| Sortie Word, Excel, RTF, HTML, WordPerfect, texte, CSV | 🟡 | Word, Excel, texte et CSV ; pas RTF, HTML ni WordPerfect |
 | Compression MRC | ⬜ | Grisé dans l'édition SE |
 
 ## Impression et envoi
@@ -186,9 +186,9 @@ pour les options absentes de l'édition SE.
 |---|---|---|
 | Imprimer : pages, copies, pages par feuille, annotations | 🟡 | Par la fenêtre d'impression de Windows ; pas le choix de masquer les annotations |
 | Imprimante virtuelle vers PDF | ⬜ |  |
-| Barre Envoyer vers, options et nouveaux liens | ⬜ |  |
-| Courriel et destinataires rapides | ⬜ |  |
-| Paint, WordPad, Bloc-notes, Word, Excel et autres programmes | ⬜ |  |
+| Barre Envoyer vers, options et nouveaux liens | ✅ | En bas, avec les programmes que l'on ajoute |
+| Courriel et destinataires rapides | ✅ | Sans messagerie compatible, le document est copié et se colle dans le message |
+| Paint, WordPad, Bloc-notes, Word, Excel et autres programmes | ✅ | Paint, Bloc-notes, Word, Excel, et tout programme ajouté |
 | Fax | ⬜ |  |
 | FTP, SharePoint, Evernote | ⬜ |  |
 | Synchronisation en ligne (PaperPort Anywhere, Cloud Connector) | ⬜ | Services anciens, à remplacer ou abandonner |
@@ -197,8 +197,8 @@ pour les options absentes de l'édition SE.
 
 | Option | État | Remarque |
 |---|---|---|
-| PDF protégés | 🟡 | Lecture avec mot de passe ; ni création, ni modification |
-| Poser un mot de passe et des permissions | ⬜ |  |
-| Remplir un formulaire, calculs | ⬜ |  |
+| PDF protégés | 🟡 | Lecture avec leur mot de passe ; pour les modifier, il faut d'abord le retirer |
+| Poser un mot de passe et des permissions | ✅ | AES 256 bits ; imprimer, copier, modifier au choix |
+| Remplir un formulaire, calculs | 🟡 | Texte, cases, choix et listes ; sommes, produits, moyennes. Les calculs écrits comme des programmes ne sont pas lancés |
 | Rendre un formulaire remplissable (FormTyper) | ⬜ |  |
 | Vérifier une signature | ⬜ |  |

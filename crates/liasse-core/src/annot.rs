@@ -10,7 +10,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary, text_str
 use serde::{Deserialize, Serialize};
 
 use crate::geom::Rect;
-use crate::{images, pages};
+use crate::{forms, images, pages};
 
 pub type Color = [f32; 3];
 
@@ -62,7 +62,7 @@ impl Default for Style {
 }
 
 impl Style {
-    fn base_font(&self) -> &'static str {
+    pub(crate) fn base_font(&self) -> &'static str {
         match (self.font, self.bold, self.italic) {
             (Font::Helvetica, false, false) => "Helvetica",
             (Font::Helvetica, true, false) => "Helvetica-Bold",
@@ -79,7 +79,7 @@ impl Style {
         }
     }
 
-    fn width(&self, text: &str, size: f32) -> f32 {
+    pub(crate) fn width(&self, text: &str, size: f32) -> f32 {
         match self.font {
             Font::Helvetica => text_width(text, size, self.bold),
             // Le Times est plus étroit d'environ 10 %.
@@ -184,6 +184,8 @@ pub enum Edit {
     Map { index: usize, map: Map },
     /// Remplacer par une autre, au même rang.
     Change { index: usize, annotation: Annotation },
+    /// Remplir un champ de formulaire.
+    Fill { index: usize, value: forms::Value },
 }
 
 /// Applique des modifications, chacune à une page (à partir de 0).
@@ -191,6 +193,9 @@ pub fn apply(path: &Path, edits: &[(usize, Edit)]) -> Result<Vec<u8>> {
     let mut doc = pages::open(path)?;
     for (page, edit) in edits {
         apply_one(&mut doc, *page, edit)?;
+    }
+    if edits.iter().any(|(_, e)| matches!(e, Edit::Fill { .. })) {
+        forms::finish(&mut doc)?;
     }
     pages::to_bytes(&mut doc)
 }
@@ -219,7 +224,7 @@ fn own(dict: &Dictionary) -> Option<Annotation> {
     same.iter().all(|(a, b)| (a - b).abs() < 0.5).then_some(annotation)
 }
 
-fn read_rect(dict: &Dictionary) -> Option<Rect> {
+pub(crate) fn read_rect(dict: &Dictionary) -> Option<Rect> {
     let values: Vec<f32> = dict.get(b"Rect").ok()?.as_array().ok()?.iter().filter_map(|v| v.as_float().ok()).collect();
     let [a, b, c, d] = values[..] else { return None };
     Some(Rect::from_points([a, b], [c, d]))
@@ -310,6 +315,7 @@ fn put(doc: &mut Document, list: &mut [Object], index: usize, dict: Dictionary) 
 fn apply_one(doc: &mut Document, page: usize, edit: &Edit) -> Result<()> {
     let (id, mut list) = annotations(doc, page)?;
     match edit {
+        Edit::Fill { index, value } => return forms::fill(doc, id, *index, value),
         Edit::Add(annotation) => {
             let rotation = rotation(doc, id);
             let dict = build(doc, annotation, rotation, id)?;
@@ -558,13 +564,7 @@ fn build(doc: &mut Document, a: &Annotation, rotation: i64, page: ObjectId) -> R
     if upright {
         let (w, h) = upright_size(rect, rotation);
         form.set("BBox", numbers(&[0.0, 0.0, w, h]));
-        let turn: [f32; 6] = match rotation {
-            90 => [0.0, 1.0, -1.0, 0.0, 0.0, 0.0],
-            180 => [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
-            270 => [0.0, -1.0, 1.0, 0.0, 0.0, 0.0],
-            _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        };
-        form.set("Matrix", numbers(&turn));
+        form.set("Matrix", numbers(&turned(rotation)));
     } else {
         form.set("BBox", numbers(&[rect.x0, rect.y0, rect.x1, rect.y1]));
     }
@@ -589,7 +589,16 @@ fn build(doc: &mut Document, a: &Annotation, rotation: i64, page: ObjectId) -> R
     Ok(dict)
 }
 
-fn numbers(values: &[f32]) -> Object {
+pub(crate) fn turned(rotation: i64) -> [f32; 6] {
+    match rotation {
+        90 => [0.0, 1.0, -1.0, 0.0, 0.0, 0.0],
+        180 => [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+        270 => [0.0, -1.0, 1.0, 0.0, 0.0, 0.0],
+        _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    }
+}
+
+pub(crate) fn numbers(values: &[f32]) -> Object {
     Object::Array(values.iter().map(|&v| v.into()).collect())
 }
 
@@ -602,7 +611,7 @@ pub(crate) fn font(name: &str) -> Dictionary {
     }
 }
 
-fn upright_size(rect: Rect, rotation: i64) -> (f32, f32) {
+pub(crate) fn upright_size(rect: Rect, rotation: i64) -> (f32, f32) {
     if rotation % 180 == 90 { (rect.height(), rect.width()) } else { (rect.width(), rect.height()) }
 }
 
@@ -629,7 +638,7 @@ pub fn arrow_head(from: [f32; 2], to: [f32; 2], width: f32) -> [[f32; 2]; 2] {
     })
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)")
 }
 

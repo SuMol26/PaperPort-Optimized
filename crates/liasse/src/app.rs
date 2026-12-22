@@ -7,23 +7,27 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use egui::{Align, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui, ViewportBuilder, ViewportCommand, ViewportId};
+use egui::{Align, ColorImage, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui, ViewportBuilder, ViewportCommand, ViewportId};
 use egui_phosphor::regular as ph;
 use liasse_core::export::{self, Export};
-use liasse_core::{annot, compose};
-use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
+use liasse_core::{annot, compose, protect};
+use liasse_core::protect::Protection;
+use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey, Twins};
+use liasse_core::naming::Day;
 use liasse_core::index::{FIELDS, Hit, Rules};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
 use liasse_core::pages::{self, Info};
 use liasse_core::retouch::Op;
-use liasse_devices::{PaperPortFolder, paperport, shell};
+use liasse_devices::{Mail, PaperPortFolder, paperport, shell};
 
 use crate::command::{Command, DESKTOP_TABS, Entry, MAIN_MENU, Tab, TabSpec, VIEWER_MENU, VIEWER_QUICK, VIEWER_TABS};
 use crate::desktop::Desktop;
 use crate::dialog::{Adjusting, Dialog, TextTarget};
 use crate::scan::{Listing, Request, Scanner};
 use crate::devices::{Capture, News, Scanners};
+use crate::reminders::Reminders;
 use crate::settings::{PageLayout, Pane, QUICK, Root, Settings, SortBy, ThemeChoice, ViewMode, paperport_folder};
+use crate::send::{Icons, Recipient, Target};
 use crate::theme;
 use crate::viewer::{Tool, Viewer, Zoom};
 use crate::widgets::{ThumbStore, app_icon, main_menu_button, menu_choice, menu_item, quick_button, ribbon_button, ribbon_menu};
@@ -41,6 +45,11 @@ pub struct Done {
     pub moved: Vec<(PathBuf, PathBuf)>,
     /// L'ordre des pages a changé : les rendus gardés ne valent plus rien.
     pub pages_changed: bool,
+    /// Fichiers à ouvrir ensuite, avec ce programme ou celui que Windows leur associe.
+    pub open: Vec<PathBuf>,
+    pub program: Option<PathBuf>,
+    /// Mot de passe qui vient d'être posé : le document ouvert le reste.
+    pub password: Option<String>,
 }
 
 enum Message {
@@ -52,6 +61,9 @@ enum Message {
     CopiedPages(ViewportId, Result<Vec<u8>, String>),
     Device(News),
     Update(crate::update::News),
+    Icons(Vec<(Target, ColorImage)>),
+    /// La messagerie a refusé ces documents.
+    MailFailed(Mail, Vec<PathBuf>),
 }
 
 /// Boîte aux lettres des autres fils : chaque message réveille l'interface.
@@ -65,6 +77,14 @@ impl Post {
     fn send(&self, message: Message) {
         let _ = self.outbox.send(message);
         self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    pub fn icons(&self, found: Vec<(Target, ColorImage)>) {
+        self.send(Message::Icons(found));
+    }
+
+    pub fn mail_failed(&self, mail: Mail, paths: Vec<PathBuf>) {
+        self.send(Message::MailFailed(mail, paths));
     }
 
     pub fn update(&self, news: crate::update::News) {
@@ -90,7 +110,11 @@ pub struct DocWindow {
 }
 
 /// Réponse d'une fenêtre de choix de fichiers du système.
-enum Picked {
+pub enum Picked {
+    Dues(Vec<(PathBuf, Day)>),
+    Twins(Result<Vec<Twins>, String>),
+    /// Ce PDF est-il protégé ?
+    Locked(Result<bool, String>),
     Import(PathBuf, Vec<PathBuf>),
     Root(PathBuf),
     ScanFolder(PathBuf),
@@ -99,6 +123,7 @@ enum Picked {
     CopyTo(Vec<PathBuf>, PathBuf),
     MoveTo(Vec<PathBuf>, PathBuf),
     SaveAs(Vec<PathBuf>, Export, PathBuf),
+    Program(PathBuf),
     /// Propriétés ajoutées au document, pour la fenêtre « Propriétés ».
     Custom(Vec<(String, String)>),
     /// Page réduite, pour l'aperçu des réglages.
@@ -166,6 +191,7 @@ pub struct App {
     wanted: Vec<ThumbKey>,
     pub search: SearchState,
     pub dialog: Option<Dialog>,
+    pub icons: Icons,
     pub tab: Tab,
     history: Arc<Mutex<History>>,
     undo_label: Option<String>,
@@ -189,7 +215,8 @@ pub struct App {
     /// PDF fait des pages copiées.
     copied_pages: Option<Arc<Vec<u8>>>,
     copied_annotation: Option<annot::Annotation>,
-    indexing: usize,
+    pub indexing: usize,
+    pub reminders: Reminders,
     /// Pages numérisées à lire, et si cet ordinateur sait le faire.
     reading: (usize, bool),
     now: f64,
@@ -249,6 +276,7 @@ impl App {
             handle: 0,
             wanted: Vec::new(),
             search: SearchState::default(),
+            icons: Icons::default(),
             dialog: None,
             tab: Tab::Desktop,
             history: Arc::new(Mutex::new(history)),
@@ -270,6 +298,7 @@ impl App {
             copied_pages: None,
             copied_annotation: None,
             indexing: 0,
+            reminders: Reminders::default(),
             reading: (0, true),
             now: 0.0,
             graphics: "processeur".into(),
@@ -400,7 +429,7 @@ impl App {
         }
     }
 
-    fn open_external(&mut self, path: &Path) {
+    pub fn open_external(&mut self, path: &Path) {
         if let Err(e) = open::that_detached(path) {
             self.toast(format!("Aucun programme n'a pu ouvrir ce fichier : {e}"), true);
         }
@@ -433,7 +462,7 @@ impl App {
         });
     }
 
-    fn pick(&self, choose: impl FnOnce() -> Option<Picked> + Send + 'static) {
+    pub fn pick(&self, choose: impl FnOnce() -> Option<Picked> + Send + 'static) {
         let (post, window) = (self.post.clone(), self.active);
         std::thread::spawn(move || {
             if let Some(picked) = choose() {
@@ -484,13 +513,16 @@ impl App {
             Undo => self.undo_label.is_some() && self.busy.is_none(),
             Redo => self.redo_label.is_some() && self.busy.is_none(),
             SaveAs => settled && !targets.is_empty() && kinds.iter().all(|k| k.viewable()),
-            Repair | Searchable => settled && one_pdf,
+            Email | EmailTo => !targets.is_empty(),
+            ToWord | ToExcel => settled && !targets.is_empty(),
+            SendBar => true,
+            Repair | Searchable | Password => settled && one_pdf,
             WindowsProperties => one || (self.viewer.is_none() && targets.is_empty() && self.desktop.folder.is_some()),
             FolderNotes => self.viewer.is_none() && self.desktop.folder.is_some(),
             SelectAll => self.viewer.is_none(),
-            Find => true,
+            Find | Dues | Duplicates | Simple | Help => true,
             Open => one && self.viewer.is_none(),
-            OpenExternal | OpenWith | Reveal => one,
+            OpenExternal | OpenWith | Reveal | Remind => one,
             Rename => settled && one,
             Properties => settled && one_pdf,
             Duplicate | Delete => settled && !targets.is_empty(),
@@ -542,6 +574,7 @@ impl App {
             Command::LayoutSingle => self.settings.page_layout == PageLayout::Single,
             Command::LayoutDouble => self.settings.page_layout == PageLayout::Double,
             Command::Marks => self.viewer.as_ref().is_some_and(|v| v.show_marks),
+            Command::SendBar => self.settings.send_bar,
             Command::HideAnnotations => self.viewer.as_ref().is_some_and(|v| v.hide_notes),
             _ => self
                 .viewer
@@ -666,6 +699,11 @@ impl App {
                 self.toasts.retain(|t| t.error);
                 self.toast(format!("Taille de l'affichage : {:.0} %", self.settings.interface_scale * 100.0), false);
             }
+            Dues => self.dialog = Some(Dialog::Dues),
+            Remind => self.open_reminder(targets[0].clone()),
+            Duplicates => self.look_for_twins(),
+            Simple => self.settings.simple = !self.settings.simple,
+            Help => self.dialog = Some(Dialog::Help { ask: String::new() }),
             About => {
                 self.dialog = Some(Dialog::About);
                 self.redraws = Some((self.active, Vec::new()));
@@ -697,6 +735,17 @@ impl App {
                 self.dialog = Some(Dialog::SaveAs { paths: targets, export });
             }
             Repair => self.repair(targets[0].clone()),
+            Password => {
+                let path = targets[0].clone();
+                let (new, again, current) = Default::default();
+                self.dialog = Some(Dialog::Password { path: path.clone(), locked: None, new, again, current, limits: false });
+                self.pick(move || Some(Picked::Locked(protect::is_protected(&path).map_err(|e| format!("{e:#}")))));
+            }
+            Email => self.email(targets, String::new()),
+            EmailTo => self.dialog = Some(Dialog::Recipients { paths: targets, new: Recipient::default() }),
+            ToWord => self.convert(targets, export::Format::Word),
+            ToExcel => self.convert(targets, export::Format::Excel),
+            SendBar => self.settings.send_bar = !self.settings.send_bar,
             Searchable => self.make_searchable(targets[0].clone()),
             WindowsProperties => {
                 let path = targets.first().or(self.desktop.folder.as_ref()).cloned();
@@ -1176,6 +1225,15 @@ impl App {
         });
     }
 
+    /// Programme à ajouter à la barre « Envoyer vers ».
+    pub fn add_program(&self) {
+        self.pick(|| {
+            let start = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_default();
+            let dialog = rfd::FileDialog::new().set_title("Choisir un programme").set_directory(start);
+            dialog.add_filter("Programmes", &["exe"]).pick_file().map(Picked::Program)
+        });
+    }
+
     /// Demande où enregistrer, avant `save_as`.
     pub fn choose_place(&mut self, paths: Vec<PathBuf>, export: Export) {
         self.pick(move || {
@@ -1211,6 +1269,8 @@ impl App {
                 let contents = if export.format == export::Format::Pdf && export.ink == export::Ink::Same {
                     // Rien à redessiner : le texte reste du texte.
                     vec![if Kind::of(path) == Kind::Pdf { std::fs::read(path)? } else { pages::image_to_pdf(path)? }]
+                } else if export.format.is_text() {
+                    vec![export::export_text(&engine.sheets(path, stamp)?, export.format)?]
                 } else {
                     let sizes = engine.sizes(path, stamp)?;
                     export::export(sizes.len(), export, |page| {
@@ -1264,6 +1324,25 @@ impl App {
             let bytes = pages::set_info(&path, &info)?;
             history.replace("Modifier les propriétés", &path, &bytes)?;
             Ok(Done { select: vec![path], ..Default::default() })
+        });
+    }
+
+    pub fn protect(&mut self, path: PathBuf, protection: Protection) {
+        let engine = self.engine.clone();
+        self.run("Protection", vec![path.clone()], move |history| {
+            let bytes = protect::protect(&path, &protection)?;
+            history.replace("Protéger", &path, &bytes)?;
+            engine.forget(path.clone());
+            let password = Some(if protection.open.is_empty() { protection.master } else { protection.open });
+            Ok(Done { select: vec![path], message: Some("Document protégé.".into()), password, ..Default::default() })
+        });
+    }
+
+    pub fn unprotect(&mut self, path: PathBuf, password: String) {
+        self.run("Retrait du mot de passe", vec![path.clone()], move |history| {
+            let bytes = protect::unprotect(&path, &password)?;
+            history.replace("Retirer le mot de passe", &path, &bytes)?;
+            Ok(Done { select: vec![path], message: Some("Mot de passe retiré.".into()), ..Default::default() })
         });
     }
 
@@ -1332,11 +1411,13 @@ impl App {
             return;
         };
         let edits = std::mem::take(&mut viewer.edits);
+        let filled = edits.iter().all(|(_, e)| matches!(e, annot::Edit::Fill { .. }));
+        let label = if filled { "Remplir le formulaire" } else { "Annoter" };
         let path = viewer.path.clone();
         self.active = id;
         self.run("Enregistrement", vec![path.clone()], move |history| {
             let bytes = annot::apply(&path, &edits)?;
-            history.replace("Annoter", &path, &bytes)?;
+            history.replace(label, &path, &bytes)?;
             Ok(Done::default())
         });
         self.active = ViewportId::ROOT;
@@ -1345,6 +1426,7 @@ impl App {
     /// La fenêtre a été fermée. Ses dernières annotations restent à écrire : voir `logic`.
     pub fn close_window(&mut self, id: ViewportId) {
         if let Some(viewer) = self.windows.iter_mut().find(|w| w.id == id).and_then(|w| w.viewer.as_mut()) {
+            viewer.end_typing();
             viewer.closing = true;
         }
     }
@@ -1422,10 +1504,16 @@ impl App {
                 Event::Indexing { left } => {
                     self.indexing = left;
                     self.search_again();
+                    if left == 0 {
+                        self.look_for_dues();
+                    }
                 }
                 Event::Reading { left, ready } => {
                     self.reading = (left, ready);
                     self.search_again();
+                    if left == 0 {
+                        self.look_for_dues();
+                    }
                 }
                 Event::Search { query, hits } => {
                     if self.search.sent.as_ref().is_some_and(|q| q.text == query) {
@@ -1511,12 +1599,44 @@ impl App {
                                 adjusting.sample = Some(image);
                             }
                         }
+                        Picked::Program(path) => {
+                            if !self.settings.programs.contains(&path) {
+                                self.settings.programs.push(path);
+                                self.icons.ask_again();
+                            }
+                        }
                         Picked::SaveAs(paths, export, place) => self.save_as(paths, export, place),
                         Picked::Custom(found) => {
                             let window = self.windows.iter_mut().find(|w| w.id == window);
                             let dialog = window.map_or(&mut self.dialog, |w| &mut w.dialog);
                             if let Some(Dialog::Properties { custom, .. }) = dialog {
                                 *custom = Some(found);
+                            }
+                        }
+                        Picked::Locked(found) => {
+                            let window = self.windows.iter_mut().find(|w| w.id == window);
+                            let dialog = window.map_or(&mut self.dialog, |w| &mut w.dialog);
+                            match (found, &mut *dialog) {
+                                (Ok(found), Some(Dialog::Password { locked, .. })) => *locked = Some(found),
+                                (Err(e), Some(Dialog::Password { .. })) => {
+                                    *dialog = None;
+                                    self.toast(e, true);
+                                }
+                                _ => {}
+                            }
+                        }
+                        Picked::Dues(found) => self.receive_dues(found),
+                        Picked::Twins(result) => {
+                            let window = self.windows.iter_mut().find(|w| w.id == window);
+                            let dialog = window.map_or(&mut self.dialog, |w| &mut w.dialog);
+                            if let Some(Dialog::Duplicates { found }) = dialog {
+                                match result {
+                                    Ok(twins) => *found = Some(twins),
+                                    Err(e) => {
+                                        *dialog = None;
+                                        self.toast(e, true);
+                                    }
+                                }
                             }
                         }
                         Picked::StampPicture(path) => self.add_stamp_picture(&path),
@@ -1541,6 +1661,8 @@ impl App {
                     }
                 }
                 Message::Update(news) => self.update_news(news),
+                Message::Icons(found) => self.icons.receive(ctx, found),
+                Message::MailFailed(mail, paths) => self.email_by_hand(&mail, &paths),
             }
             self.active = ViewportId::ROOT;
         }
@@ -1561,6 +1683,7 @@ impl App {
                 let owner = self.owner;
                 if let Some(viewer) = self.windows.iter_mut().find(|w| w.id == owner).and_then(|w| w.viewer.as_mut()) {
                     viewer.pending.clear();
+                    viewer.filled.clear();
                 }
                 self.capture_saved(Err(e));
                 Done::default()
@@ -1572,12 +1695,28 @@ impl App {
         if let Some(message) = done.message.take() {
             self.toast(message, false);
         }
+        // Les essais n'ouvrent aucun autre programme.
+        for path in std::mem::take(&mut done.open).into_iter().filter(|_| !cfg!(test)) {
+            match &done.program {
+                Some(program) => {
+                    if let Err(e) = std::process::Command::new(program).arg(&path).spawn() {
+                        self.toast(format!("Impossible d'ouvrir ce programme : {e}"), true);
+                    }
+                }
+                None => self.open_external(&path),
+            }
+        }
         if !done.select.is_empty() {
             self.desktop.select_later(std::mem::take(&mut done.select));
         }
         for (from, to) in &done.moved {
             for (folder, _) in &mut self.settings.notes {
                 *folder = relocated(folder, from, to).unwrap_or_else(|| std::mem::take(folder));
+            }
+            for reminder in &mut self.settings.reminders {
+                if let Some(path) = relocated(&reminder.path, from, to) {
+                    reminder.path = path;
+                }
             }
             if let Some(start) = self.settings.start_folder.as_ref().and_then(|f| relocated(f, from, to)) {
                 self.settings.start_folder = Some(start);
@@ -1598,7 +1737,7 @@ impl App {
             match Stamp::of(&viewer.path) {
                 Ok(stamp) if stamp != viewer.stamp => {
                     viewer.reload(stamp, done.pages_changed);
-                    engine.open(viewer.path.clone(), stamp, None);
+                    engine.open(viewer.path.clone(), stamp, done.password.clone());
                     true
                 }
                 Ok(_) => true,
@@ -1747,6 +1886,7 @@ impl App {
     /// Nouvelle version trouvée au lancement : proposée, jamais imposée.
     fn update_bar(&mut self, ui: &mut Ui) {
         let Some(text) = self.update.message() else { return };
+        ui.spacing_mut().interact_size.y = 32.0;
         ui.horizontal(|ui| {
             ui.label(RichText::new(text).size(16.0));
             if self.update.offered() {
@@ -1760,7 +1900,7 @@ impl App {
         });
     }
 
-    fn search_field(&mut self, ui: &mut Ui) {
+    pub fn search_field(&mut self, ui: &mut Ui) {
         let width = (ui.available_width() - 210.0).clamp(120.0, 320.0);
         // Toujours présent : s'il apparaissait, le champ changerait de place et perdrait la saisie.
         let clear = egui::Button::new(ph::X).frame_when_inactive(false);
@@ -1992,16 +2132,19 @@ impl App {
         let p = theme::palette(ctx);
         let mut closed = None;
         egui::Area::new(egui::Id::unique("messages"))
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -42.0])
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, if self.settings.send_bar { -104.0 } else { -42.0 }])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 for (i, toast) in self.toasts.iter().enumerate().filter(|(_, t)| here(t)) {
                     let frame = Frame::popup(ui.style()).fill(if toast.error { p.raised } else { p.text });
                     frame.show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.set_max_width(520.0_f32.min(ui.ctx().content_rect().width() - 40.0));
+                            let width = 520.0_f32.min(ui.ctx().content_rect().width() - 40.0);
                             let color = if toast.error { p.error } else { p.panel };
-                            ui.label(RichText::new(&toast.text).color(color));
+                            ui.scope(|ui| {
+                                ui.set_max_width(width - 40.0);
+                                ui.add(egui::Label::new(RichText::new(&toast.text).color(color)).wrap());
+                            });
                             if toast.error && ui.small_button(ph::X).clicked() {
                                 closed = Some(i);
                             }
@@ -2131,21 +2274,33 @@ impl App {
         let ctx = ui.ctx().clone();
         let p = theme::palette(&ctx);
         let bar = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(10, 6));
-        Panel::top("entete").frame(bar).show(ui, |ui| self.header(ui));
-        Panel::top("ruban").frame(bar).show(ui, |ui| self.ribbon(ui));
+        let simple = self.settings.simple;
+        if simple {
+            Panel::top("gros-boutons").frame(bar).show(ui, |ui| self.big_buttons(ui));
+        } else {
+            Panel::top("entete").frame(bar).show(ui, |ui| self.header(ui));
+            Panel::top("ruban").frame(bar).show(ui, |ui| self.ribbon(ui));
+        }
         // Sous le ruban : au bout, ces réglages sortiraient d'une petite fenêtre.
-        if self.viewer.is_some() && self.tab == Tab::Annotation {
+        if !simple && self.viewer.is_some() && self.tab == Tab::Annotation {
             Panel::top("reglages").frame(bar).show(ui, |ui| {
                 ui.set_min_height(30.0);
                 ui.horizontal_wrapped(|ui| self.annotation_options(ui));
             });
         }
         if self.viewer.is_none() && self.update.message().is_some() {
-            let offer = Frame::new().fill(p.accent.gamma_multiply(0.2)).inner_margin(Margin::symmetric(12, 8));
+            let offer = Frame::new().fill(p.panel.lerp_to_gamma(p.accent, 0.2)).inner_margin(Margin::symmetric(12, 8));
             Panel::top("version").frame(offer).show(ui, |ui| self.update_bar(ui));
+        }
+        if self.viewer.is_none() && let Some(text) = self.urgent() {
+            let warm = Frame::new().fill(p.panel.lerp_to_gamma(Command::Dues.tint(), 0.35)).inner_margin(Margin::symmetric(12, 8));
+            Panel::top("echeances").frame(warm).show(ui, |ui| self.dues_bar(ui, text));
         }
         let low = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(12, 4));
         Panel::bottom("etat").frame(low).show(ui, |ui| self.status(ui));
+        if self.settings.send_bar && !simple {
+            Panel::bottom("envoi").frame(low).show(ui, |ui| self.send_bar(ui));
+        }
         content(self, ui);
         self.show_dialog(&ctx);
         self.show_toasts(&ctx);
@@ -2171,6 +2326,7 @@ impl App {
             }
         }
         let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        self.windows.iter_mut().filter_map(|w| w.viewer.as_mut()).for_each(Viewer::end_typing);
         for viewer in self.windows.iter_mut().filter_map(|w| w.viewer.as_mut()).filter(|v| !v.edits.is_empty()) {
             let edits = std::mem::take(&mut viewer.edits);
             self.engine.release(&viewer.path);
