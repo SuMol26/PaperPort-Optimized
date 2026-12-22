@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 131 lignes, **33 faites, 13 en partie, 85 à faire**.
+But : retrouver 100 % des options. Sur 132 lignes, **35 faites, 19 en partie, 78 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -39,9 +39,10 @@ pour les options absentes de l'édition SE.
 |---|---|---|
 | Ajouter et retirer un dossier sans le supprimer du disque | ✅ |  |
 | Créer un dossier | ✅ |  |
+| Reprise automatique des dossiers affichés dans PaperPort | ✅ | Même nom, même ordre |
 | Déplacer un document vers un dossier, par glisser-déposer | ✅ |  |
-| Renommer | 🟡 | Sous-dossiers ; pas le nom affiché d'un dossier de premier niveau |
-| Couleurs | 🟡 | 6 couleurs, pour les dossiers de premier niveau ; PaperPort en propose 28, pour tous |
+| Renommer | 🟡 | Sous-dossiers ; le nom affiché d'un dossier de premier niveau vient de PaperPort |
+| Couleurs | 🟡 | Celles des sous-dossiers viennent de PaperPort ; 6 couleurs au choix pour ceux de premier niveau, PaperPort en propose 28 |
 | Gestionnaire de dossiers : ajouter, retirer, changer l'ordre | ✅ |  |
 | Copier, déplacer, supprimer un dossier entier | ⬜ |  |
 | Propriétés, partage et sécurité Windows | ⬜ |  |
@@ -65,7 +66,7 @@ pour les options absentes de l'édition SE.
 | Formats lus | 🟡 | PDF, JPEG, PNG, TIFF, BMP, GIF, WebP ; il manque PCX, DCX et MAX |
 | Rétablir (Ctrl+Y) | ⬜ |  |
 | Copier, couper, coller des documents | 🟡 | Entre dossiers de Liasse ; pas encore avec l'Explorateur |
-| Ouvrir avec un programme au choix | ⬜ |  |
+| Ouvrir avec un programme au choix | ✅ |  |
 | Enregistrer sous : autre format, couleur, résolution, qualité | ⬜ |  |
 | Variantes TIFF : Groupe 4, LZW, plusieurs pages | ⬜ |  |
 | Nom automatique des documents importés (date, suffixe) | ⬜ |  |
@@ -104,7 +105,7 @@ pour les options absentes de l'édition SE.
 | Une page, double page, continue | ⬜ | Liasse affiche les pages en continu |
 | Respecter la casse, mot entier | ⬜ |  |
 | Zoom par défaut au choix | ⬜ |  |
-| Plusieurs fenêtres, écran partagé | ⬜ |  |
+| Plusieurs fenêtres, écran partagé | 🟡 | Une fenêtre par document ; pas encore l'écran partagé |
 | Vues précédente et suivante, rotation de l'affichage seul | ⬜ |  |
 | Signets, liens, porte-documents PDF | ⬜ |  |
 
@@ -141,11 +142,11 @@ pour les options absentes de l'édition SE.
 
 | Option | État | Remarque |
 |---|---|---|
-| Choix du scanner (TWAIN, WIA, ISIS) et assistant de test | ⬜ |  |
-| Numériser maintenant, assistant de capture, recto verso | ⬜ |  |
-| Cinq profils fournis et leurs réglages | ⬜ |  |
+| Choix du scanner (TWAIN, WIA, ISIS) et assistant de test | 🟡 | WIA, celui que Windows fournit ; pas encore essayé avec un vrai scanner |
+| Numériser maintenant, assistant de capture, recto verso | 🟡 | Pas encore essayé avec un vrai scanner |
+| Cinq profils fournis et leurs réglages | 🟡 | Quatre ; le PDF avec recherche attend l'OCR |
 | Créer et supprimer des profils | ⬜ | Grisé dans l'édition SE |
-| Mode, résolution, taille, orientation, filtre, luminosité, contraste | ⬜ |  |
+| Mode, résolution, taille, orientation, filtre, luminosité, contraste | 🟡 | Pas l'orientation ni les filtres |
 | Nom automatique : préfixe, suffixe, séparateur, aperçu | ⬜ |  |
 | Une page par fichier, page blanche comme séparateur, pages blanches retirées | ⬜ |  |
 | Sortie vers image, PDF, Word, Excel ou texte | ⬜ |  |
@@ -182,7 +183,7 @@ pour les options absentes de l'édition SE.
 
 | Option | État | Remarque |
 |---|---|---|
-| Imprimer : pages, copies, pages par feuille, annotations | ⬜ |  |
+| Imprimer : pages, copies, pages par feuille, annotations | 🟡 | Par la fenêtre d'impression de Windows ; pas le choix de masquer les annotations |
 | Imprimante virtuelle vers PDF | ⬜ |  |
 | Barre Envoyer vers, options et nouveaux liens | ⬜ |  |
 | Courriel et destinataires rapides | ⬜ |  |

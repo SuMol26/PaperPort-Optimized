@@ -1,0 +1,115 @@
+//! Ce qui passe par Windows : scanners, imprimantes, et dossiers d'un PaperPort installé.
+//!
+//! Tout se fait hors du fil de l'interface : ces appels peuvent durer plusieurs secondes.
+//! Ailleurs que sous Windows, les mêmes fonctions existent et répondent qu'il n'y a rien.
+
+use std::path::PathBuf;
+
+use image::DynamicImage;
+use serde::{Deserialize, Serialize};
+
+#[cfg(windows)]
+#[path = "windows/paperport.rs"]
+pub mod paperport;
+#[cfg(windows)]
+#[path = "windows/print.rs"]
+pub mod print;
+#[cfg(windows)]
+#[path = "windows/scan.rs"]
+pub mod scan;
+
+#[cfg(not(windows))]
+mod absent;
+#[cfg(not(windows))]
+pub use absent::{paperport, print, scan};
+
+/// Dossier affiché par PaperPort.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaperPortFolder {
+    /// Nom affiché. Vide quand PaperPort montre celui du dossier.
+    pub name: String,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scanner {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Color {
+    BlackAndWhite,
+    Gray,
+    #[default]
+    Color,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Source {
+    /// Le chargeur s'il contient du papier, sinon la vitre.
+    #[default]
+    Auto,
+    Glass,
+    Feeder,
+    FeederBothSides,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Paper {
+    #[default]
+    A4,
+    A5,
+    B5,
+    Letter,
+    Legal,
+    Photo,
+    /// Toute la surface du scanner.
+    Whole,
+}
+
+impl Paper {
+    /// Largeur et hauteur, en millièmes de pouce.
+    pub fn size(self) -> Option<[u32; 2]> {
+        Some(match self {
+            Self::A4 => [8268, 11693],
+            Self::A5 => [5827, 8268],
+            Self::B5 => [7165, 10118],
+            Self::Letter => [8500, 11000],
+            Self::Legal => [8500, 14000],
+            Self::Photo => [3937, 5906],
+            Self::Whole => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScanSettings {
+    pub color: Color,
+    pub source: Source,
+    pub paper: Paper,
+    /// Points par pouce.
+    pub resolution: u32,
+    /// De -100 à 100 ; 0 laisse le réglage du scanner.
+    pub brightness: i32,
+    pub contrast: i32,
+}
+
+impl Default for ScanSettings {
+    fn default() -> Self {
+        Self {
+            color: Color::default(),
+            source: Source::default(),
+            paper: Paper::default(),
+            resolution: 300,
+            brightness: 0,
+            contrast: 0,
+        }
+    }
+}
+
+pub struct ScannedPage {
+    pub image: DynamicImage,
+    pub resolution: u32,
+}

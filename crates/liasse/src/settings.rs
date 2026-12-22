@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use liasse_core::library;
+use liasse_devices::ScanSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::command::Command;
@@ -31,23 +32,65 @@ pub enum SortBy {
     Kind,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Volet à gauche du bureau.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pane {
+    None,
+    #[default]
+    Folders,
+    Scan,
+    Pages,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Root {
     pub path: PathBuf,
     /// Position dans la palette des dossiers.
     pub color: u8,
+    /// Nom choisi dans PaperPort ; vide, c'est celui du dossier.
+    pub name: String,
+}
+
+impl Root {
+    pub fn label(&self) -> String {
+        if self.name.is_empty() { library::name_of(&self.path) } else { self.name.clone() }
+    }
+}
+
+/// Fenêtre d'un document, telle que la personne l'a laissée.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowSize {
+    pub size: [f32; 2],
+    pub maximized: bool,
+}
+
+/// Scanner choisi, gardé d'une fois à l'autre.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChosenScanner {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub roots: Vec<Root>,
+    /// Dossiers de PaperPort que la personne ne veut pas voir ici.
+    pub dismissed: Vec<PathBuf>,
     pub theme: ThemeChoice,
     pub view: ViewMode,
     pub sort: SortBy,
     pub descending: bool,
     pub thumb_size: f32,
-    pub show_folders: bool,
+    pub pane: Pane,
+    pub document_window: WindowSize,
+    pub scanner: Option<ChosenScanner>,
+    pub scan: ScanSettings,
+    /// Montrer la fenêtre du fabricant au lieu de nos réglages.
+    pub scan_dialog: bool,
+    /// Demander le nom et d'autres pages après chaque numérisation.
+    pub scan_assistant: bool,
     /// Agrandissement de toute l'interface.
     pub interface_scale: f32,
     /// Barre d'accès rapide.
@@ -59,18 +102,24 @@ pub struct Settings {
 }
 
 /// Accès rapide de PaperPort, dans le même ordre.
-const QUICK: [Command; 3] = [Command::Import, Command::ManageFolders, Command::Undo];
+pub const QUICK: [Command; 4] = [Command::ScanNow, Command::ManageFolders, Command::Print, Command::Undo];
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             roots: Vec::new(),
+            dismissed: Vec::new(),
             theme: ThemeChoice::System,
             view: ViewMode::Thumbnails,
             sort: SortBy::Name,
             descending: false,
             thumb_size: 168.0,
-            show_folders: true,
+            pane: Pane::Folders,
+            document_window: WindowSize { size: [1000.0, 780.0], maximized: false },
+            scanner: None,
+            scan: ScanSettings::default(),
+            scan_dialog: false,
+            scan_assistant: true,
             interface_scale: 1.0,
             quick: QUICK.to_vec(),
             annotation_color: [0xFF, 0xD5, 0x3D],
@@ -92,8 +141,9 @@ impl Settings {
             let _ = std::fs::rename(&file, data.join("reglages.ancien.json"));
             Self::default()
         });
-        if settings.quick == [Command::Import, Command::Undo] {
-            // Le choix d'origine des versions 0.1 et 0.2.
+        let original = [&[Command::Import, Command::Undo][..], &[Command::Import, Command::ManageFolders, Command::Undo]];
+        if original.contains(&settings.quick.as_slice()) {
+            // Le choix d'origine des versions 0.1 à 0.3.
             settings.quick = QUICK.to_vec();
         }
         settings
@@ -115,7 +165,7 @@ pub fn data_folder() -> PathBuf {
     })
 }
 
-/// Dossier de documents d'un PaperPort déjà installé, s'il existe.
+/// Dossier créé par PaperPort à son installation, s'il existe.
 pub fn paperport_folder() -> Option<PathBuf> {
     let documents = dirs::document_dir()?;
     ["My PaperPort Documents", "Mes documents PaperPort"]

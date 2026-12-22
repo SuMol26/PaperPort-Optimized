@@ -11,12 +11,15 @@ public static class Fenetre {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
-    public static IntPtr Trouve(int processus) {
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr w, uint message, IntPtr a, IntPtr b);
+    // Ce que fait la croix : WM_CLOSE.
+    public static void Ferme(IntPtr w) { PostMessage(w, 0x10, IntPtr.Zero, IntPtr.Zero); }
+    public static IntPtr Trouve(int processus, string nom) {
         IntPtr trouvee = IntPtr.Zero;
         EnumWindows((w, p) => {
             uint pid; GetWindowThreadProcessId(w, out pid);
-            var titre = new StringBuilder(64); GetWindowText(w, titre, 64);
-            if (pid == processus && IsWindowVisible(w) && titre.ToString() == "Liasse") { trouvee = w; return false; }
+            var titre = new StringBuilder(128); GetWindowText(w, titre, 128);
+            if (pid == processus && IsWindowVisible(w) && titre.ToString() == nom) { trouvee = w; return false; }
             return true;
         }, IntPtr.Zero);
         return trouvee;
@@ -24,13 +27,13 @@ public static class Fenetre {
 }
 '@
 
-function Wait-Window($app) {
+function Wait-Window($app, $title = 'Liasse') {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($clock.Elapsed.TotalSeconds -lt 60) {
         if ($app.HasExited) { throw "Le programme s'est arrêté (code $($app.ExitCode))." }
-        $window = [Fenetre]::Trouve($app.Id)
+        $window = [Fenetre]::Trouve($app.Id, $title)
         if ($window -ne 0) { return $window }
         Start-Sleep -Milliseconds 5
     }
-    throw 'Aucune fenêtre après 60 secondes.'
+    throw "Aucune fenêtre « $title » après 60 secondes."
 }

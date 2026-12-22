@@ -346,3 +346,20 @@ fn find_reports_positions_on_the_right_page() {
     // Le texte est à 20 points du bord gauche et 250 du bas, sur 200 × 300.
     assert!((rects[0].x0 - 0.1).abs() < 0.02 && rects[0].y1 > 0.12 && rects[0].y1 < 0.2);
 }
+
+#[test]
+fn pages_are_measured_and_rendered_for_the_printer() {
+    let (dir, a, _) = setup();
+    let (_data, engine) = engine();
+    let stamp = Stamp::of(&a).unwrap();
+    let sizes = engine.sizes(&a, stamp).unwrap();
+    assert_eq!(sizes[0], [200.0, 300.0]);
+    let page = engine.render(&a, stamp, sizes.len() - 1, 400).unwrap();
+    assert_eq!(page.dimensions(), (400, 600));
+    assert!(page.pixels().any(|p| p.0[0] < 100) && page.pixels().any(|p| p.0 == [255; 3]));
+    let photo = dir.path().join("photo.png");
+    image::RgbImage::from_pixel(300, 100, image::Rgb([10, 20, 30])).save(&photo).unwrap();
+    let stamp = Stamp::of(&photo).unwrap();
+    assert_eq!(engine.sizes(&photo, stamp).unwrap(), [[300.0, 100.0]]);
+    assert_eq!(engine.render(&photo, stamp, 0, 150).unwrap().dimensions(), (150, 50));
+}

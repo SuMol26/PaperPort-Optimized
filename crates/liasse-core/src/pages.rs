@@ -330,7 +330,6 @@ const A4_HEIGHT: f32 = 842.0;
 /// Transforme une image en PDF. Un JPEG est repris tel quel, sans perte ni recompression.
 pub fn from_image(path: &Path) -> Result<Document> {
     let mut doc = Document::with_version("1.5");
-    let root = doc.new_object_id();
     let mut pages = Vec::new();
     for index in 0..images::page_count(path)? {
         let (stream, width, height, rotation) = match jpeg_as_is(path)? {
@@ -343,23 +342,68 @@ pub fn from_image(path: &Path) -> Result<Document> {
         };
         let mut scale = 72.0 / DEFAULT_DPI;
         scale = scale.min(A4_HEIGHT / (width.max(height) as f32));
-        let (w, h) = (width as f32 * scale, height as f32 * scale);
-        let image = doc.add_object(stream);
-        let content = format!("q {w:.3} 0 0 {h:.3} 0 0 cm /Im0 Do Q");
-        let content = doc.add_object(Stream::new(Dictionary::new(), content.into_bytes()));
-        pages.push(doc.add_object(dictionary! {
-            "Type" => "Page",
-            "Parent" => root,
-            "MediaBox" => vec![0.into(), 0.into(), w.into(), h.into()],
-            "Rotate" => rotation,
-            "Contents" => content,
-            "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => image } },
-        }));
+        pages.push(image_page(&mut doc, stream, [width as f32 * scale, height as f32 * scale], rotation));
     }
+    finish(&mut doc, &pages)?;
+    Ok(doc)
+}
+
+/// Page numérisée, à sa taille réelle. Une couleur ou un gris est gardé en JPEG, un noir et
+/// blanc sans perte.
+pub fn scanned_page(image: DynamicImage, resolution: u32) -> Result<Vec<u8>> {
+    let mut doc = Document::with_version("1.5");
+    let (width, height) = (image.width(), image.height());
+    let bilevel = !image.color().has_color() && image.to_luma8().iter().all(|&v| v == 0 || v == 255);
+    let stream = if bilevel {
+        encode(&mut doc, image)?
+    } else {
+        let color = if image.color().has_color() { "DeviceRGB" } else { "DeviceGray" };
+        let image = match image.color().has_color() {
+            true => DynamicImage::from(image.into_rgb8()),
+            false => image.into_luma8().into(),
+        };
+        let mut bytes = Vec::new();
+        image.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85))?;
+        let mut dict = image_dict(width, height, color.into(), 8);
+        dict.set("Filter", "DCTDecode");
+        Stream::new(dict, bytes).with_compression(false)
+    };
+    let scale = 72.0 / resolution.max(1) as f32;
+    let page = image_page(&mut doc, stream, [width as f32 * scale, height as f32 * scale], 0);
+    finish(&mut doc, &[page])?;
+    to_bytes(&mut doc)
+}
+
+/// Réunit des PDF déjà en mémoire, dans l'ordre.
+pub fn join(parts: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let (first, rest) = parts.split_first().context("aucune page")?;
+    let mut doc = Document::load_mem(first)?;
+    for part in rest {
+        insert(&mut doc, Document::load_mem(part)?, usize::MAX)?;
+    }
+    to_bytes(&mut doc)
+}
+
+/// Une page occupée tout entière par une image, de taille donnée en points.
+fn image_page(doc: &mut Document, stream: Stream, [w, h]: [f32; 2], rotation: i64) -> ObjectId {
+    let image = doc.add_object(stream);
+    let content = format!("q {w:.3} 0 0 {h:.3} 0 0 cm /Im0 Do Q");
+    let content = doc.add_object(Stream::new(Dictionary::new(), content.into_bytes()));
+    doc.add_object(dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![0.into(), 0.into(), w.into(), h.into()],
+        "Rotate" => rotation,
+        "Contents" => content,
+        "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => image } },
+    })
+}
+
+/// Relie des pages à un document neuf.
+fn finish(doc: &mut Document, pages: &[ObjectId]) -> Result<()> {
+    let root = doc.new_object_id();
     let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
     doc.trailer.set("Root", catalog);
-    set_pages(&mut doc, &pages)?;
-    Ok(doc)
+    set_pages(doc, pages)
 }
 
 pub fn image_to_pdf(path: &Path) -> Result<Vec<u8>> {

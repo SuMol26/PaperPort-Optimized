@@ -3,6 +3,7 @@
 mod app;
 mod command;
 mod desktop;
+mod devices;
 mod dialog;
 mod scan;
 mod settings;

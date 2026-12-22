@@ -20,6 +20,8 @@ pub enum Request {
 pub struct Listing {
     pub items: Result<Vec<Item>, String>,
     pub folders: Vec<PathBuf>,
+    /// Couleur donnée à chacun dans PaperPort.
+    pub colors: Vec<Option<[u8; 3]>>,
 }
 
 pub struct Scanner {
@@ -52,9 +54,11 @@ impl Scanner {
                     None => (watched.iter().cloned().collect(), false),
                 };
                 for path in folders {
+                    let folders = library::list_folders(&path);
                     let listing = Listing {
                         items: library::list_items(&path).map_err(|e| format!("{e:#}")),
-                        folders: library::list_folders(&path),
+                        colors: folders.iter().map(|f| library::paperport_color(f)).collect(),
+                        folders,
                     };
                     if always || known.get(&path) != Some(&listing) {
                         known.insert(path.clone(), listing.clone());

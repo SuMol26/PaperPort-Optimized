@@ -86,10 +86,63 @@ fn hidden(name: &str) -> bool {
         || name.starts_with("~$")
         || name.eq_ignore_ascii_case("desktop.ini")
         || name.eq_ignore_ascii_case("thumbs.db")
+        // Fichiers de service de PaperPort : couleur, position des vignettes, cache.
+        || ["maxdesk.ini", "maxdesk.ini2", "pp11thumbs.ptn", "pp11thumbs.ptn2"]
+            .iter()
+            .any(|service| name.eq_ignore_ascii_case(service))
+}
+
+/// Caché ou réservé à Windows : l'Explorateur ne le montre pas non plus.
+#[cfg(windows)]
+fn concealed(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    meta.file_attributes() & (HIDDEN | SYSTEM) != 0
+}
+
+#[cfg(not(windows))]
+fn concealed(_: &fs::Metadata) -> bool {
+    false
+}
+
+/// Fichier resté dans un espace en ligne : le lire le téléchargerait.
+#[cfg(windows)]
+fn online_only(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x4_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+    meta.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+#[cfg(not(windows))]
+fn online_only(_: &fs::Metadata) -> bool {
+    false
+}
+
+/// Couleur que PaperPort a donnée à un dossier, gardée dans un fichier caché du dossier.
+pub fn paperport_color(folder: &Path) -> Option<[u8; 3]> {
+    let bytes = fs::read(folder.join("MaxDesk.ini")).ok().filter(|b| b.len() < 4096)?;
+    let text = match bytes.strip_prefix(&[0xFF, 0xFE]) {
+        Some(wide) => {
+            let units: Vec<u16> = wide.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            String::from_utf16_lossy(&units)
+        }
+        None => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    let value = text.lines().find_map(|line| line.trim().strip_prefix("Color=0x"))?;
+    // Ordre de Windows : bleu, vert, rouge.
+    let [_, b, g, r] = u32::from_str_radix(value.trim(), 16).ok()?.to_be_bytes();
+    Some([r, g, b])
 }
 
 /// Fichiers d'un dossier, sans descendre dans les sous-dossiers.
 pub fn list_items(folder: &Path) -> Result<Vec<Item>> {
+    list(folder, |_| true)
+}
+
+fn list(folder: &Path, keep: impl Fn(&fs::Metadata) -> bool) -> Result<Vec<Item>> {
     let mut items = Vec::new();
     for entry in fs::read_dir(folder).with_context(|| format!("lecture de {}", folder.display()))? {
         let Ok(entry) = entry else { continue };
@@ -98,7 +151,7 @@ pub fn list_items(folder: &Path) -> Result<Vec<Item>> {
         }
         // Sous Windows, ces métadonnées viennent de l'énumération : aucun accès disque de plus.
         let Ok(meta) = entry.metadata() else { continue };
-        if meta.is_file() {
+        if meta.is_file() && !concealed(&meta) && keep(&meta) {
             items.push(Item::new(entry.path(), &meta));
         }
     }
@@ -112,20 +165,20 @@ pub fn list_folders(folder: &Path) -> Vec<PathBuf> {
     let mut folders: Vec<_> = entries
         .flatten()
         .filter(|e| !hidden(&e.file_name().to_string_lossy()))
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| e.metadata().is_ok_and(|m| m.is_dir() && !concealed(&m)))
         .map(|e| e.path())
         .collect();
     folders.sort_by_cached_key(|p| sort_key(&name_of(p)));
     folders
 }
 
-/// Tous les fichiers d'une arborescence. Les liens ne sont pas suivis.
+/// Tous les fichiers d'une arborescence, sauf ceux restés en ligne. Les liens ne sont pas suivis.
 /// Renvoie `false` si un dossier n'a pas pu être lu : la liste est alors partielle.
 pub fn walk(root: &Path) -> (Vec<Item>, bool) {
     let (mut items, mut complete) = (Vec::new(), true);
     let mut stack = vec![root.to_path_buf()];
     while let Some(folder) = stack.pop() {
-        match list_items(&folder) {
+        match list(&folder, |meta| !online_only(meta)) {
             Ok(found) => items.extend(found),
             Err(_) => complete = false,
         }
@@ -581,5 +634,17 @@ mod tests {
             h.undo().unwrap();
         }
         assert!(file.exists() && !folder.exists());
+    }
+
+    #[test]
+    fn folder_colors_are_read_from_paperport() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(paperport_color(dir.path()), None);
+        let text = "\u{FEFF}\r\n[Folder]\r\nColor=0x0096ffc8";
+        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        fs::write(dir.path().join("MaxDesk.ini"), bytes).unwrap();
+        assert_eq!(paperport_color(dir.path()), Some([200, 255, 150]));
+        // Ses fichiers de service ne sont pas des documents.
+        assert!(list_items(dir.path()).unwrap().is_empty());
     }
 }

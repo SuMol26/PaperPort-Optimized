@@ -206,6 +206,11 @@ impl Viewer {
         }
     }
 
+    /// Page à montrer dès que le document sera lu.
+    pub fn start_at(&mut self, page: usize) {
+        self.goto = Some(page);
+    }
+
     pub fn go_to_page(&mut self, page: usize) {
         self.goto = Some(page.min(self.page_count().saturating_sub(1)));
         self.selected.clear();

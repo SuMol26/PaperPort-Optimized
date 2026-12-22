@@ -6,8 +6,9 @@ use egui::{Id, Key, Modal, RichText};
 use egui_phosphor::regular as ph;
 use liasse_core::pages::Info;
 
-use crate::app::App;
+use crate::app::{App, SCALES};
 use crate::command::Command;
+use crate::settings::ThemeChoice;
 use crate::theme;
 
 pub enum Dialog {
@@ -20,6 +21,9 @@ pub enum Dialog {
     /// Gestionnaire de dossiers.
     Folders,
     PageNumber { number: String },
+    Options,
+    /// Assistant de capture.
+    Capture,
 }
 
 /// Images entières chronométrées par « À propos ».
@@ -31,7 +35,7 @@ pub enum TextTarget {
     Box { page: usize, rect: liasse_core::geom::Rect },
 }
 
-enum Outcome {
+pub enum Outcome {
     Stay,
     Cancel,
     Accept,
@@ -44,12 +48,16 @@ impl App {
         let frame = egui::Frame::window(&ctx.global_style()).inner_margin(18);
         let response = response.frame(frame).show(ctx, |ui| {
             ui.set_width(380.0);
-            if matches!(dialog, Dialog::Folders) {
-                return self.folder_manager(ui);
+            match dialog {
+                Dialog::Folders => self.folder_manager(ui),
+                Dialog::Options => self.options(ui),
+                Dialog::Capture => self.capture_assistant(ui),
+                _ => body(ui, &mut dialog, &self.graphics, self.redraws.as_ref().map(|(_, times)| times.as_slice())),
             }
-            body(ui, &mut dialog, &self.graphics, self.redraws.as_deref())
         });
-        let outcome = if response.should_close() { Outcome::Cancel } else { response.inner };
+        // Un clic à côté ne doit pas faire perdre des pages numérisées.
+        let leaving = response.should_close() && !matches!(dialog, Dialog::Capture);
+        let outcome = if leaving { Outcome::Cancel } else { response.inner };
         match outcome {
             Outcome::Stay => self.dialog = Some(dialog),
             Outcome::Cancel => {}
@@ -77,7 +85,7 @@ impl App {
                             up = Some(i);
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let name = egui::Label::new(liasse_core::library::name_of(&root.path)).truncate();
+                            let name = egui::Label::new(root.label()).truncate();
                             ui.add(name).on_hover_text(root.path.display().to_string());
                         });
                     });
@@ -88,7 +96,7 @@ impl App {
             self.settings.roots.swap(i - 1, i);
         }
         if let Some(i) = remove {
-            self.settings.roots.remove(i);
+            self.remove_root(i);
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -98,6 +106,42 @@ impl App {
             if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
         })
         .inner
+    }
+
+    fn options(&mut self, ui: &mut egui::Ui) -> Outcome {
+        ui.heading("Options du bureau");
+        ui.add_space(4.0);
+        ui.label("Taille des boutons et des textes");
+        ui.horizontal(|ui| {
+            for scale in SCALES {
+                let chosen = (self.settings.interface_scale - scale).abs() < 0.01;
+                if ui.selectable_label(chosen, format!("{:.0} %", scale * 100.0)).clicked() {
+                    self.set_scale(scale);
+                }
+            }
+        });
+        ui.add_space(6.0);
+        ui.label("Couleurs");
+        ui.horizontal(|ui| {
+            for (theme, name) in [
+                (ThemeChoice::System, "Comme Windows"),
+                (ThemeChoice::Light, "Clair"),
+                (ThemeChoice::Dark, "Sombre"),
+            ] {
+                if ui.selectable_label(self.settings.theme == theme, name).clicked() {
+                    self.settings.theme = theme;
+                    self.apply_theme(&self.ctx);
+                }
+            }
+        });
+        ui.add_space(6.0);
+        ui.label("Taille des vignettes");
+        ui.spacing_mut().slider_width = 260.0;
+        ui.add(egui::Slider::new(&mut self.settings.thumb_size, 90.0..=320.0).show_value(false));
+        ui.add_space(6.0);
+        ui.checkbox(&mut self.settings.scan_assistant, "Après une numérisation, demander un nom et d'autres pages");
+        ui.add_space(6.0);
+        if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
     }
 
     fn accept(&mut self, dialog: Dialog) {
@@ -111,7 +155,7 @@ impl App {
                     viewer.go_to_page(number.saturating_sub(1));
                 }
             }
-            Dialog::Properties { .. } | Dialog::About | Dialog::Folders => {}
+            Dialog::Properties { .. } | Dialog::About | Dialog::Folders | Dialog::Options | Dialog::Capture => {}
         }
     }
 }
@@ -155,8 +199,8 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             buttons(ui, "Poser", !text.trim().is_empty())
         }
         Dialog::PageNumber { number } => one_line(ui, "Aller à la page", "Numéro de la page", number, "Afficher"),
-        // Traité par `folder_manager`, qui agit tout de suite.
-        Dialog::Folders => Outcome::Cancel,
+        // Traités par `App`, qui agit tout de suite.
+        Dialog::Folders | Dialog::Options | Dialog::Capture => Outcome::Cancel,
         Dialog::About => {
             ui.heading("Liasse");
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));

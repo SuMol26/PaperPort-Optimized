@@ -15,7 +15,7 @@ use liasse_core::library::{Item, Kind, Stamp, name_of, sort_key};
 use crate::app::{App, Scope};
 use crate::command::Command;
 use crate::scan::{Listing, Request};
-use crate::settings::{Settings, SortBy, ViewMode, paperport_folder};
+use crate::settings::{Pane, Settings, SortBy, ViewMode};
 use crate::theme;
 use crate::widgets::{date, file_size, menu_item, paint_document, paint_rank, rounded};
 
@@ -237,12 +237,22 @@ const ITEM_MENU: [&[Command]; 5] = [
 impl App {
     pub fn show_desktop(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
-        if self.settings.show_folders {
-            Panel::left("dossiers")
-                .default_size(230.0)
+        let pane = self.settings.pane;
+        if pane != Pane::None {
+            let (name, width) = match pane {
+                Pane::Scan => ("numerisation", 290.0),
+                Pane::Pages => ("pages-choisies", 190.0),
+                _ => ("dossiers", 230.0),
+            };
+            Panel::left(name)
+                .default_size(width)
                 .size_range(150.0..=460.0)
                 .frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(8, 8)))
-                .show(ui, |ui| self.folder_tree(ui));
+                .show(ui, |ui| match pane {
+                    Pane::Scan => self.scan_pane(ui),
+                    Pane::Pages => self.pages_pane(ui),
+                    _ => self.folder_tree(ui),
+                });
         }
         let desk = Frame::new().fill(p.desk).inner_margin(Margin::same(10));
         egui::CentralPanel::default().frame(desk).show(ui, |ui| {
@@ -260,7 +270,7 @@ impl App {
                 if self.desktop.folder.is_none() {
                     empty(ui, ph::FOLDER_OPEN, "Aucun dossier affiché", "Ajoutez un dossier : onglet Outils, « Gestionnaire de dossiers ».");
                 } else if self.desktop.loaded {
-                    empty(ui, ph::FILES, "Ce dossier est vide", "Déposez ici des PDF ou des images, ou utilisez « Importer ».");
+                    empty(ui, ph::FILES, "Ce dossier est vide", "Déposez ici des PDF ou des images, ou utilisez « Numériser maintenant ».");
                 }
             } else {
                 match self.settings.view {
@@ -276,24 +286,18 @@ impl App {
             ui.spacing_mut().item_spacing.y = 1.0;
             let roots = self.settings.roots.clone();
             for (i, root) in roots.iter().enumerate() {
-                self.folder_row(ui, &root.path, 0, root.color, Some(i));
-            }
-            if let Some(path) = paperport_folder().filter(|p| !roots.iter().any(|r| r.path == *p)) {
-                ui.add_space(14.0);
-                ui.label("Un dossier PaperPort existe sur ce PC.");
-                if ui.button("L'afficher ici").on_hover_text("Rien n'est copié ni déplacé.").clicked() {
-                    self.add_root(path);
-                }
+                let tint = theme::FOLDERS[root.color as usize % theme::FOLDERS.len()];
+                ui.push_id(i, |ui| self.folder_row(ui, &root.path, 0, tint, Some(i)));
             }
         });
     }
 
-    fn folder_row(&mut self, ui: &mut Ui, path: &Path, depth: usize, color: u8, root: Option<usize>) {
+    fn folder_row(&mut self, ui: &mut Ui, path: &Path, depth: usize, tint: Color32, root: Option<usize>) {
         let p = theme::palette(ui.ctx());
         let folders = self.listings.get(path).map(|l| l.folders.clone());
         if folders.is_none() && !self.desktop.expanded.contains(path) && depth < 2 {
             // Une seule demande par dossier : la réponse remplit `listings`.
-            self.listings.insert(path.into(), Listing { items: Ok(vec![]), folders: vec![] });
+            self.listings.insert(path.into(), Listing { items: Ok(vec![]), folders: vec![], colors: vec![] });
             let _ = self.scanner.requests.send(Request::Children(path.into()));
         }
         let folders = folders.unwrap_or_default();
@@ -323,15 +327,12 @@ impl App {
                 }
             }
         }
-        let tint = theme::FOLDERS[color as usize % theme::FOLDERS.len()];
-        ui.painter().text(
-            pos2(x + 28.0, rect.center().y),
-            Align2::CENTER_CENTER,
-            if current { ph::FOLDER_OPEN } else { ph::FOLDER },
-            FontId::proportional(20.0),
-            tint,
-        );
-        let name = name_of(path);
+        // Rempli de sa couleur et cerné : les teintes pâles de PaperPort restent visibles.
+        let (at, icon) = (pos2(x + 28.0, rect.center().y), if current { ph::FOLDER_OPEN } else { ph::FOLDER });
+        let solid = FontId::new(20.0, egui::FontFamily::Name(theme::SOLID.into()));
+        ui.painter().text(at, Align2::CENTER_CENTER, icon, solid, tint);
+        ui.painter().text(at, Align2::CENTER_CENTER, icon, FontId::proportional(20.0), tint.lerp_to_gamma(p.text, 0.45));
+        let name = root.map_or_else(|| name_of(path), |i| self.settings.roots[i].label());
         let width = (rect.right() - x - 44.0).max(10.0);
         let galley = elided(ui, &name, 15.0, p.text, width, 1);
         ui.painter().galley(pos2(x + 42.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
@@ -362,7 +363,7 @@ impl App {
                         }
                     });
                     if ui.button("Ne plus afficher").on_hover_text("Le dossier reste sur le disque.").clicked() {
-                        self.settings.roots.remove(index);
+                        self.remove_root(index);
                         ui.close();
                     }
                 }
@@ -375,10 +376,16 @@ impl App {
             }
         });
         if expanded {
-            for child in &folders {
-                self.folder_row(ui, child, depth + 1, color, None);
+            let colors = self.listings.get(path).map(|l| l.colors.clone()).unwrap_or_default();
+            for (i, child) in folders.iter().enumerate() {
+                let own = colors.get(i).copied().flatten().map(|[r, g, b]| Color32::from_rgb(r, g, b));
+                self.folder_row(ui, child, depth + 1, own.unwrap_or(tint), None);
             }
         }
+    }
+
+    fn folder_label(&self, path: &Path) -> String {
+        self.settings.roots.iter().find(|r| r.path == path).map_or_else(|| name_of(path), |r| r.label())
     }
 
     fn breadcrumb(&mut self, ui: &mut Ui) {
@@ -398,9 +405,9 @@ impl App {
             let last = chain.len() - 1;
             for (i, path) in chain.into_iter().enumerate() {
                 if i == last {
-                    ui.label(RichText::new(name_of(&path)).heading());
+                    ui.label(RichText::new(self.folder_label(&path)).heading());
                 } else {
-                    let button = egui::Button::new(RichText::new(name_of(&path)).heading()).frame_when_inactive(false);
+                    let button = egui::Button::new(RichText::new(self.folder_label(&path)).heading()).frame_when_inactive(false);
                     if ui.add(button).clicked() {
                         self.go_to(path);
                     }
@@ -655,23 +662,19 @@ impl App {
                 if response.clicked() {
                     self.desktop.select_only(hit.path.clone());
                 }
-                if response.double_clicked() {
-                    self.open(hit.path.clone());
-                    if let Some(viewer) = &mut self.viewer {
+                if response.double_clicked()
+                    && let Some(viewer) = self.open(hit.path.clone()) {
                         viewer.find_text(matched(&hit.snippet));
                     }
-                }
             }
         });
         if self.desktop.selected.len() == 1 && ui.input(|i| i.key_pressed(Key::Enter)) && self.dialog.is_none() {
             let path = self.desktop.selected_in_order().remove(0);
             let text = hits.iter().find(|h| h.path == path).map(|h| matched(&h.snippet));
-            if let Some(text) = text {
-                self.open(path);
-                if let Some(viewer) = &mut self.viewer {
+            if let Some(text) = text
+                && let Some(viewer) = self.open(path) {
                     viewer.find_text(text);
                 }
-            }
         }
     }
 }

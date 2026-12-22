@@ -15,6 +15,7 @@ egui-phosphor = { version = "0.15", features = ["fill"] }
 egui-winit = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "links", "x11"] }
 image.workspace = true
 liasse-core.workspace = true
+liasse-devices.workspace = true
 liasse-paint.workspace = true
 open = "5"
 rfd = "0.18"
