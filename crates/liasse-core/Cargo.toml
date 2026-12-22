@@ -16,6 +16,7 @@ lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
 pdfium-render = { version = "0.9.8", default-features = false, features = ["image_latest", "pdfium_latest", "thread_safe"] }
 quick-xml = "0.41"
 rusqlite = { version = "0.44", features = ["bundled"] }
+sha2 = "0.11"
 tiff = "0.11"
 trash = "5"
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }

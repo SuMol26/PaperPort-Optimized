@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use crate::windows::{ocr, paperport, preview, print, scan};
+pub use crate::windows::{net, ocr, paperport, preview, print, scan};
 
 #[cfg(not(windows))]
 mod absent;
 #[cfg(not(windows))]
-pub use absent::{ocr, paperport, preview, print, scan};
+pub use absent::{net, ocr, paperport, preview, print, scan};
 
 /// Dossier affiché par PaperPort.
 #[derive(Clone, Debug, PartialEq, Eq)]

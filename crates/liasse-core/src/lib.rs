@@ -18,4 +18,5 @@ pub mod pdfium;
 mod preview;
 pub mod retouch;
 pub mod thumbs;
+pub mod update;
 mod words;

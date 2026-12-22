@@ -497,3 +497,21 @@ fn a_scan_is_retouched_from_its_window_and_undone() {
     s.idle();
     assert_eq!(color(&path), [200, 190, 170]);
 }
+
+#[test]
+fn a_new_version_is_offered_and_can_wait() {
+    let mut s = Session::start();
+    let answer = r#"{"tag_name":"v99.0.0","assets":[{"name":"Liasse-windows.zip","digest":"sha256:00",
+        "browser_download_url":"https://github.com/SuMol26/PaperPort-Optimized/releases/download/v99.0.0/Liasse-windows.zip"}]}"#;
+    let release = liasse_core::update::newer(answer.as_bytes(), env!("CARGO_PKG_VERSION"));
+    s.app_mut().update_news(crate::update::News::Looked(release));
+    s.ui.run_steps(3);
+    // Rien n'a été demandé : aucune proposition.
+    assert!(s.ui.query_by_label_contains("disponible").is_none());
+    let release = liasse_core::update::newer(answer.as_bytes(), env!("CARGO_PKG_VERSION")).unwrap().unwrap();
+    s.app_mut().update = crate::update::State::Offered(release);
+    s.ui.run_steps(3);
+    assert!(s.ui.query_by_label("La version 99.0.0 de Liasse est disponible.").is_some());
+    s.click("Plus tard");
+    assert!(s.ui.query_by_label_contains("disponible").is_none());
+}

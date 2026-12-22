@@ -225,6 +225,7 @@ impl App {
         ui.add(egui::Slider::new(&mut self.settings.thumb_size, 90.0..=320.0).show_value(false));
         ui.add_space(6.0);
         ui.checkbox(&mut self.settings.scan_assistant, "Après une numérisation, demander un nom et d'autres pages");
+        ui.checkbox(&mut self.settings.look_for_updates, "À chaque lancement, chercher une nouvelle version sur GitHub");
         ui.add_space(6.0);
         if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
     }

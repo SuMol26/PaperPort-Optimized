@@ -100,3 +100,29 @@ jobs:
       - name: Fluidité
         shell: pwsh
         run: ./.github/fluidite.ps1
+
+  # Une version par numéro : c'est elle que « Mettre à jour » installe.
+  publication:
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Liasse-windows
+          path: paquet
+      - name: Publier si le numéro est nouveau
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "La version $version est déjà publiée."
+            exit 0
+          fi
+          (cd paquet && zip -qr ../Liasse-windows.zip Liasse)
+          gh release create "v$version" Liasse-windows.zip --target "$GITHUB_SHA" \
+            --title "Liasse $version" --notes "$(git log -1 --format=%b)"

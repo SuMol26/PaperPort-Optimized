@@ -48,6 +48,7 @@ enum Message {
     Picked(ViewportId, Picked),
     PaperPort(Vec<PaperPortFolder>),
     Device(News),
+    Update(crate::update::News),
 }
 
 /// Boîte aux lettres des autres fils : chaque message réveille l'interface.
@@ -61,6 +62,10 @@ impl Post {
     fn send(&self, message: Message) {
         let _ = self.outbox.send(message);
         self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    pub fn update(&self, news: crate::update::News) {
+        self.send(Message::Update(news));
     }
 
     pub fn device(&self, news: News) {
@@ -158,6 +163,7 @@ pub struct App {
     pub scanners: Scanners,
     pub capture: Option<Capture>,
     pub printing: Option<String>,
+    pub update: crate::update::State,
     icon: Arc<egui::IconData>,
     toasts: Vec<Toast>,
     clipboard: Option<Clipboard>,
@@ -231,6 +237,7 @@ impl App {
             scanners: Scanners::default(),
             capture: None,
             printing: None,
+            update: Default::default(),
             icon: Arc::new(app_icon()),
             toasts: Vec::new(),
             clipboard: None,
@@ -246,6 +253,9 @@ impl App {
             app.go_to(root.path.clone());
         }
         app.engine.sync(app.settings.root_paths());
+        if app.settings.look_for_updates && cfg!(not(debug_assertions)) {
+            app.look_for_update();
+        }
         Ok(app)
     }
 
@@ -400,6 +410,7 @@ impl App {
         let pages = viewer.map_or(0, Viewer::page_count);
         match command {
             Import | NewFolder => self.desktop.folder.is_some() && self.viewer.is_none(),
+            Update => self.update.idle(),
             AddRoot | Refresh | ToggleTheme | Enlarge | About | Quit | ManageFolders => true,
             ToggleFolders | ScanSettings | ShowPages | Options => self.viewer.is_none(),
             ScanNow => self.viewer.is_none() && self.desktop.folder.is_some() && self.capture.is_none(),
@@ -756,6 +767,7 @@ impl App {
             }
             Resize => self.dialog = Some(Dialog::Resize { paths: targets, percent: 50.0 }),
             Adjust => self.open_adjust(),
+            Update => self.update_now(),
             _ => {
                 if let Some(viewer) = &mut self.viewer {
                     match command {
@@ -1134,6 +1146,7 @@ impl App {
                 }
                 Message::PaperPort(folders) => self.add_paperport_folders(folders),
                 Message::Device(news) => self.device_news(news),
+                Message::Update(news) => self.update_news(news),
             }
             self.active = ViewportId::ROOT;
         }
@@ -1314,6 +1327,22 @@ impl App {
         if let Some(command) = run {
             self.execute(ui.ctx(), command);
         }
+    }
+
+    /// Nouvelle version trouvée au lancement : proposée, jamais imposée.
+    fn update_bar(&mut self, ui: &mut Ui) {
+        let Some(text) = self.update.message() else { return };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(text).size(16.0));
+            if self.update.offered() {
+                if ui.button(RichText::new("Mettre à jour").size(16.0).strong()).clicked() {
+                    self.update_now();
+                }
+                if ui.button(RichText::new("Plus tard").size(16.0)).clicked() {
+                    self.update = Default::default();
+                }
+            }
+        });
     }
 
     fn search_field(&mut self, ui: &mut Ui) {
@@ -1608,6 +1637,10 @@ impl App {
         let bar = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(10, 6));
         Panel::top("entete").frame(bar).show(ui, |ui| self.header(ui));
         Panel::top("ruban").frame(bar).show(ui, |ui| self.ribbon(ui));
+        if self.viewer.is_none() && self.update.message().is_some() {
+            let offer = Frame::new().fill(p.accent.gamma_multiply(0.2)).inner_margin(Margin::symmetric(12, 8));
+            Panel::top("version").frame(offer).show(ui, |ui| self.update_bar(ui));
+        }
         let low = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(12, 4));
         Panel::bottom("etat").frame(low).show(ui, |ui| self.status(ui));
         content(self, ui);
