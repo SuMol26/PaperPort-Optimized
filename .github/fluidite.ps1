@@ -25,6 +25,10 @@ public static class Fluidite {
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr w);
     [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
 
+    [DllImport("user32.dll")] static extern bool ReleaseDC(IntPtr w, IntPtr dc);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr w, out Rect r);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr w, int how);
+    [DllImport("gdi32.dll")] static extern bool PatBlt(IntPtr dc, int x, int y, int cx, int cy, uint how);
     [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint a, IntPtr b, uint c);
 
     static string Resume(List<double> v) {
@@ -43,6 +47,40 @@ public static class Fluidite {
     }
 
     public static void Ferme(IntPtr w) { PostMessage(w, 0x10, IntPtr.Zero, IntPtr.Zero); }
+
+    // Part de la fenêtre qui est noire, en pour cent : rien ne l'est en thème clair.
+    public static int Noir(IntPtr w) {
+        Rect r; GetClientRect(w, out r);
+        var o = new Point(); ClientToScreen(w, ref o);
+        IntPtr dc = GetDC(IntPtr.Zero);
+        int noirs = 0, tous = 0;
+        for (int y = 4; y < r.B; y += 12) for (int x = 4; x < r.R; x += 12) {
+            tous++;
+            if (GetPixel(dc, o.X + x, o.Y + y) == 0) noirs++;
+        }
+        ReleaseDC(IntPtr.Zero, dc);
+        return noirs * 100 / tous;
+    }
+
+    // Le contenu disparaît, comme après une veille, puis la souris passe sur un bouton.
+    public static int[] Perdue(IntPtr w) {
+        Rect r; GetClientRect(w, out r);
+        var o = new Point(); ClientToScreen(w, ref o);
+        SetCursorPos(o.X + 60, o.Y + 420); Thread.Sleep(2500);
+        IntPtr dc = GetDC(w);
+        PatBlt(dc, 0, 0, r.R, r.B, 0x42);
+        ReleaseDC(w, dc);
+        Thread.Sleep(200);
+        int perdu = Noir(w);
+        SetCursorPos(o.X + 30, o.Y + 72); Thread.Sleep(2500);
+        return new[] { perdu, Noir(w) };
+    }
+
+    public static int Reduite(IntPtr w) {
+        ShowWindow(w, 6); Thread.Sleep(2000);
+        ShowWindow(w, 9); Thread.Sleep(2000);
+        return Noir(w);
+    }
 
     public static string Survol(IntPtr w, int essais) {
         var o = new Point(); ClientToScreen(w, ref o);
@@ -115,6 +153,15 @@ foreach ($tour in 1..3) {
         "| Retard de la fenêtre déplacée, tour $tour | $([Fluidite]::Deplacement($w)) |")
     $lines | ForEach-Object { Write-Host $_ }
     $lines | Add-Content $env:GITHUB_STEP_SUMMARY
+    if ($tour -eq 1) {
+        $perdue = [Fluidite]::Perdue($w)
+        $reduite = [Fluidite]::Reduite($w)
+        $line = "| Zones noires : contenu effacé, puis après un survol, puis fenêtre réduite et rétablie | $($perdue[0]) %, $($perdue[1]) %, $reduite % |"
+        Write-Host $line
+        $line | Add-Content $env:GITHUB_STEP_SUMMARY
+        if ($perdue[0] -lt 50) { throw "L'essai n'a pas effacé la fenêtre." }
+        if ($perdue[1] -gt 3 -or $reduite -gt 3) { throw 'La fenêtre garde des zones noires.' }
+    }
     [Fluidite]::Ferme($w)
     if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
 }

@@ -200,6 +200,8 @@ pub struct Settings {
     pub scan_dialog: bool,
     /// Demander le nom et d'autres pages après chaque numérisation.
     pub scan_assistant: bool,
+    /// Ranger chaque numérisation dans un dossier choisi d'après son nom.
+    pub scan_by_name: bool,
     /// Empiler et séparer créent de nouveaux documents, sans toucher aux originaux.
     pub keep_originals: bool,
     /// Chercher une nouvelle version à chaque lancement.
@@ -255,6 +257,7 @@ impl Default for Settings {
             ocr_language: String::new(),
             scan_dialog: false,
             scan_assistant: true,
+            scan_by_name: true,
             keep_originals: false,
             look_for_updates: true,
             start_folder: None,

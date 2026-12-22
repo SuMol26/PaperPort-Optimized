@@ -12,7 +12,7 @@ use image::{DynamicImage, RgbImage, RgbaImage};
 use liasse_core::retouch::{self, Op};
 use liasse_core::{compose, naming};
 use liasse_core::engine::{Engine, ThumbKey};
-use liasse_core::library::{Change, History, Kind, NewFile, Stamp, name_of};
+use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp, name_of};
 use liasse_core::pages::{self, Info};
 use liasse_devices::{Color, Paper, ScannedPage, Scanner, Source, print, scan, shell};
 
@@ -62,6 +62,11 @@ pub struct Capture {
     cancel: Arc<AtomicBool>,
     name: String,
     folder: PathBuf,
+    /// Ranger dans un dossier d'après le nom, à partir de `folder`.
+    by_name: bool,
+    /// Dossiers et documents déjà présents autour de `folder`.
+    folders: Vec<PathBuf>,
+    neighbours: Vec<String>,
     error: Option<String>,
     /// `error` vient du scanner, pas de l'enregistrement.
     scan_failed: bool,
@@ -83,6 +88,13 @@ pub struct Capture {
 impl Capture {
     fn new(folder: PathBuf, settings: &Settings) -> Self {
         let (name, finish) = (settings.scan_name.now(), settings.finish);
+        // Ses sous-dossiers, puis les dossiers voisins, mais rien hors de ceux qu'on affiche.
+        let mut folders = library::list_folders(&folder);
+        if let Some(parent) = folder.parent().filter(|_| !settings.root_paths().contains(&folder)) {
+            folders.extend(library::list_folders(parent));
+        }
+        let items = library::list_items(&folder).unwrap_or_default();
+        let neighbours = items.iter().filter_map(|item| Some(item.path.file_stem()?.to_string_lossy().into_owned())).collect();
         Self {
             pages: Arc::default(),
             preview: None,
@@ -93,6 +105,9 @@ impl Capture {
             suggested: None,
             finish,
             folder,
+            by_name: settings.scan_by_name,
+            folders,
+            neighbours,
             error: None,
             scan_failed: false,
             before: 0,
@@ -104,11 +119,21 @@ impl Capture {
         }
     }
 
+    /// Dossier tiré du nom. Un nom donné d'office ne dit rien du document.
+    fn filed(&self) -> Option<PathBuf> {
+        let named = self.name != self.automatic;
+        named.then(|| naming::filing(&self.name, &self.folder, &self.folders, &self.neighbours)).flatten()
+    }
+
+    fn target(&self) -> PathBuf {
+        self.filed().filter(|_| self.by_name).unwrap_or_else(|| self.folder.clone())
+    }
+
     pub fn write(&self, history: &mut History) -> Result<Vec<PathBuf>> {
         if self.pages.is_empty() {
             return Ok(Vec::new());
         }
-        write(history, &documents(&self.pages, self.finish), &self.folder, &self.name, self.notes.as_ref())
+        write(history, &documents(&self.pages, self.finish), &self.target(), &self.name, self.notes.as_ref())
     }
 
     /// Range les versos entre les rectos. Le paquet retourné arrive dernière feuille en tête.
@@ -160,7 +185,7 @@ fn write(history: &mut History, documents: &[Vec<Vec<u8>>], folder: &Path, name:
         let stem = if documents.len() == 1 { name.to_owned() } else { format!("{name} - {:0digits$}", i + 1) };
         create.push(NewFile { folder, stem, bytes });
     }
-    history.change("Numériser", Change { create, ..Default::default() })
+    history.change("Numériser", Change { new_folder: Some(folder), create, ..Default::default() })
 }
 
 /// Nettoie une page, et dit si elle est blanche. Son texte y est écrit si on l'a demandé.
@@ -393,6 +418,11 @@ impl App {
         self.device_news(News::Page { pdf: page, preview: RgbaImage::new(2, 3), blank: false });
     }
 
+    #[cfg(test)]
+    pub fn name_capture(&mut self, name: &str) {
+        self.capture.as_mut().unwrap().name = name.to_owned();
+    }
+
     fn save_capture(&mut self) {
         if self.busy.is_some() {
             self.toast("Une opération est en cours. Réessayez dans un instant.", true);
@@ -400,12 +430,15 @@ impl App {
         }
         let Some(capture) = &mut self.capture else { return };
         capture.saving = true;
-        let (pages, folder, name) = (documents(&capture.pages, capture.finish), capture.folder.clone(), capture.name.clone());
-        let notes = capture.notes.clone();
+        let (pages, folder, name) = (documents(&capture.pages, capture.finish), capture.target(), capture.name.clone());
+        let filed = folder != capture.folder;
+        let notes = self.settings.notes_for(&folder).cloned().or_else(|| capture.notes.clone());
         self.run("Enregistrement", vec![], move |history| {
             let select = write(history, &pages, &folder, &name, notes.as_ref())?;
             let message = Some(match select.as_slice() {
+                [only] if filed => format!("Rangé dans « {} » : {}", name_of(&folder), name_of(only)),
                 [only] => format!("Enregistré : {}", name_of(only)),
+                _ if filed => format!("{} documents rangés dans « {} ».", select.len(), name_of(&folder)),
                 _ => format!("{} documents enregistrés.", select.len()),
             });
             Ok(Done { select, message, ..Default::default() })
@@ -533,7 +566,8 @@ impl App {
     pub fn move_capture(&mut self, folder: PathBuf) {
         if let Some(capture) = &mut self.capture {
             capture.notes = self.settings.notes_for(&folder).cloned();
-            capture.folder = folder;
+            // Choisi à la main : le nom ne décide plus.
+            (capture.folder, capture.by_name) = (folder, false);
         }
     }
 
@@ -543,7 +577,7 @@ impl App {
         ui.heading("Assistant de capture");
         let count = capture.pages.len();
         // Les boutons doivent tenir à l'écran, même avec de grands textes.
-        let height = (ui.ctx().content_rect().height() - 360.0).clamp(60.0, 250.0);
+        let height = (ui.ctx().content_rect().height() - 395.0).clamp(60.0, 250.0);
         let (area, _) = ui.allocate_exact_size(vec2(380.0, height), Sense::hover());
         ui.painter().rect_filled(area, 4.0, p.desk);
         if let Some(preview) = &capture.preview {
@@ -564,13 +598,18 @@ impl App {
         }
         let label = ui.label("Nom du document");
         ui.add(egui::TextEdit::singleline(&mut capture.name).desired_width(f32::INFINITY)).labelled_by(label.id);
-        ui.label(RichText::new(format!("Dans le dossier « {} »", name_of(&capture.folder))).color(p.muted));
+        let target = capture.target();
+        let new = if target.exists() { "" } else { " (nouveau)" };
+        ui.label(RichText::new(format!("Dans le dossier « {} »{new}", name_of(&target))).color(p.muted));
+        if let Some(filed) = capture.filed() {
+            ui.checkbox(&mut capture.by_name, format!("Ranger dans « {} » d'après le nom", name_of(&filed)));
+        }
         let mut elsewhere = false;
         ui.horizontal_wrapped(|ui| {
-            if let Some(folder) = capture.suggested.clone() {
+            if let Some(folder) = capture.suggested.clone().filter(|folder| *folder != target) {
                 let text = RichText::new(format!("Ranger plutôt dans « {} »", name_of(&folder))).strong();
                 if ui.add(egui::Button::new(text).fill(p.accent_soft)).on_hover_text(folder.display().to_string()).clicked() {
-                    (capture.folder, capture.suggested) = (folder, None);
+                    (capture.folder, capture.suggested, capture.by_name) = (folder, None, false);
                 }
             }
             elsewhere = ui.button("Autre dossier…").clicked();
@@ -779,6 +818,8 @@ fn finish_settings(ui: &mut Ui, settings: &mut Settings) {
     ] {
         ui.checkbox(value, name);
     }
+    ui.checkbox(&mut settings.scan_by_name, "Ranger dans un dossier d'après le nom")
+        .on_hover_text("« Adanev 12 25 » ira dans le dossier « Adanev », créé s'il n'existe pas.");
     ui.add_space(6.0);
     let name = &mut settings.scan_name;
     let label = ui.label("Nom automatique");

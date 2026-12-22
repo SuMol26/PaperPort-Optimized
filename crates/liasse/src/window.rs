@@ -92,12 +92,21 @@ struct View {
     asked: bool,
     /// Fenêtre tout juste montrée : le système n'a encore rien d'elle.
     fresh: bool,
+    /// Dernière fois que la fenêtre a été copiée en entier.
+    whole: Instant,
+    /// Depuis, seules des zones l'ont été.
+    partial: bool,
     last: Instant,
     /// Durée minimale entre deux images : inutile d'aller plus vite que l'écran.
     pace: Duration,
     /// Moment prévu pour la prochaine image.
     next: Option<Instant>,
 }
+
+/// Le système peut perdre le contenu d'une fenêtre (veille, écran verrouillé, fenêtre réduite)
+/// au moment même où nous en copions une zone, et tenir alors le reste pour bon. Au plus tard
+/// après ce délai, la fenêtre est donc recopiée en entier.
+const RENEW: Duration = Duration::from_secs(1);
 
 fn failed(error: softbuffer::SoftBufferError) -> anyhow::Error {
     anyhow!("affichage impossible : {error}")
@@ -142,6 +151,8 @@ impl View {
             modifiers: ModifiersState::empty(),
             asked: false,
             fresh: false,
+            whole: Instant::now(),
+            partial: false,
             last: Instant::now(),
             pace,
             next: None,
@@ -165,6 +176,11 @@ impl View {
         }
     }
 
+    /// Quand recopier la fenêtre en entier, si seules des zones l'ont été.
+    fn renewal(&self) -> Option<Instant> {
+        (self.partial && !self.hidden()).then(|| self.whole + RENEW)
+    }
+
     fn hidden(&self) -> bool {
         let size = self.window.inner_size();
         size.width == 0 || size.height == 0 || self.window.is_minimized() == Some(true)
@@ -185,11 +201,11 @@ impl View {
         output: &mut FullOutput,
         times: Option<&mut Vec<f64>>,
     ) -> Result<()> {
-        let asked = std::mem::take(&mut self.asked) && !std::mem::take(&mut self.fresh);
         let size = self.window.inner_size();
         let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return Ok(());
         };
+        let zones = std::mem::take(&mut self.asked) && !std::mem::take(&mut self.fresh) && self.whole.elapsed() < RENEW;
         self.surface.resize(width, height).map_err(failed)?;
         let mut buffer = self.surface.buffer_mut().map_err(failed)?;
         let kept = buffer.age() == 1 && times.is_none();
@@ -198,7 +214,7 @@ impl View {
         let scale = output.pixels_per_point;
         let shapes = std::mem::take(&mut output.shapes);
         let changed = self.painter.paint(target, shapes, textures, scale, |shapes| ctx.tessellate(shapes, scale));
-        if kept && asked {
+        if kept && zones {
             let damage: Vec<_> = changed
                 .iter()
                 .filter_map(|a| {
@@ -212,9 +228,11 @@ impl View {
                 .collect();
             if !damage.is_empty() {
                 buffer.present_with_damage(&damage).map_err(failed)?;
+                self.partial = true;
             }
         } else {
             buffer.present().map_err(failed)?;
+            (self.whole, self.partial) = (Instant::now(), false);
         }
         if let Some(times) = times {
             times.push(self.last.elapsed().as_secs_f64() * 1000.0);
@@ -396,7 +414,15 @@ impl ApplicationHandler<Wake> for Runner {
         }
         match event {
             // Windows garde la main pendant qu'on étire la fenêtre : pas d'attente possible.
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => view.ask(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                // Une fenêtre réduite puis rétablie retrouve sa taille, mais pas son contenu.
+                view.fresh = true;
+                view.ask();
+            }
+            WindowEvent::Focused(true) | WindowEvent::Occluded(false) => {
+                view.fresh = true;
+                view.plan(Instant::now());
+            }
             // Le contenu suit la fenêtre tout seul.
             WindowEvent::Moved(_) => {}
             _ if response.repaint => view.plan(Instant::now()),
@@ -436,7 +462,7 @@ impl ApplicationHandler<Wake> for Runner {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         let now = Instant::now();
-        let due: Vec<_> = self.views.iter().filter(|v| v.next.is_some_and(|at| at <= now)).map(|v| v.id).collect();
+        let due: Vec<_> = self.views.iter().filter(|v| v.next.into_iter().chain(v.renewal()).any(|at| at <= now)).map(|v| v.id).collect();
         for id in due {
             // Dessiner une fenêtre peut en fermer une autre.
             let Some(index) = self.position(id) else { continue };
@@ -446,7 +472,8 @@ impl ApplicationHandler<Wake> for Runner {
                 self.views[index].plan(now);
             }
         }
-        let next = self.views.iter().filter_map(|v| v.next).min();
+        // Une image déjà demandée arrive d'elle-même : pas de réveil pour elle.
+        let next = self.views.iter().flat_map(|v| v.next.into_iter().chain(v.renewal().filter(|_| !v.asked))).min();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }

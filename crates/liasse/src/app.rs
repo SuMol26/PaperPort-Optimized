@@ -789,7 +789,7 @@ impl App {
                         .map(|(stem, bytes)| NewFile { folder, stem, bytes })
                         .collect();
                     let discard = if keep { &[] } else { std::slice::from_ref(&path) };
-                    let select = history.change("Séparer", Change { replace: None, create, discard })?;
+                    let select = history.change("Séparer", Change { create, discard, ..Default::default() })?;
                     Ok(Done { select, ..Default::default() })
                 });
             }
@@ -1107,16 +1107,16 @@ impl App {
                 history.change("Empiler", Change { create, ..Default::default() })?
             } else if let Some(name) = pages::original_name(&stems) {
                 let create = vec![NewFile { folder, stem: name.to_owned(), bytes }];
-                history.change("Empiler", Change { replace: None, create, discard: &paths })?
+                history.change("Empiler", Change { create, discard: &paths, ..Default::default() })?
             } else if Kind::of(first) == Kind::Pdf {
                 history.change(
                     "Empiler",
-                    Change { replace: Some((first, &bytes)), create: vec![], discard: &paths[1..] },
+                    Change { replace: Some((first, &bytes)), discard: &paths[1..], ..Default::default() },
                 )?;
                 vec![first.clone()]
             } else {
                 let create = vec![NewFile { folder, stem: stems[0].clone(), bytes }];
-                history.change("Empiler", Change { replace: None, create, discard: &paths })?
+                history.change("Empiler", Change { create, discard: &paths, ..Default::default() })?
             };
             Ok(Done { select, ..Default::default() })
         });
