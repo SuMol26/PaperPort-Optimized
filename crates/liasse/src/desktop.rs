@@ -12,7 +12,7 @@ use liasse_core::engine::ThumbKey;
 use liasse_core::index::Hit;
 use liasse_core::library::{Item, Kind, Stamp, name_of, sort_key};
 
-use crate::app::{App, Scope};
+use crate::app::{App, HitSort, Scope};
 use crate::command::Command;
 use crate::scan::{Listing, Request};
 use crate::settings::{Pane, Settings, SortBy, ViewMode};
@@ -705,7 +705,7 @@ impl App {
             return;
         };
         let folder = self.desktop.folder.clone();
-        let hits: Vec<Hit> = hits
+        let mut hits: Vec<Hit> = hits
             .iter()
             .filter(|h| self.search.scope != Scope::Folder || h.path.parent() == folder.as_deref())
             .cloned()
@@ -716,7 +716,35 @@ impl App {
             return;
         }
         let n = hits.len();
-        ui.label(RichText::new(format!("{n} document{}", if n > 1 { "s" } else { "" })).heading());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{n} document{}", if n > 1 { "s" } else { "" })).heading());
+            ui.add_space(16.0);
+            let label = ui.label("Ranger");
+            let name = |s| match s {
+                HitSort::Best => "Les plus proches d'abord",
+                HitSort::Name => "Par nom",
+                HitSort::Folder => "Par dossier",
+                HitSort::Newest => "Les plus récents d'abord",
+                HitSort::Largest => "Les plus lourds d'abord",
+            };
+            let list = egui::ComboBox::from_id_salt("ordre").width(200.0).selected_text(name(self.search.sort));
+            list.show_ui(ui, |ui| {
+                for sort in [HitSort::Best, HitSort::Name, HitSort::Folder, HitSort::Newest, HitSort::Largest] {
+                    ui.selectable_value(&mut self.search.sort, sort, name(sort));
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        });
+        match self.search.sort {
+            HitSort::Best => {}
+            HitSort::Name => hits.sort_by_cached_key(|h| sort_key(&name_of(&h.path))),
+            HitSort::Folder => hits.sort_by_cached_key(|h| {
+                (h.path.parent().map(Path::to_path_buf), sort_key(&name_of(&h.path)))
+            }),
+            HitSort::Newest => hits.sort_by_key(|h| std::cmp::Reverse(h.stamp.mtime)),
+            HitSort::Largest => hits.sort_by_key(|h| std::cmp::Reverse(h.stamp.size)),
+        }
         ui.add_space(4.0);
         ScrollArea::vertical().id_salt("resultats").auto_shrink(false).show_rows(ui, ROW, n, |ui, range| {
             for hit in &hits[range] {

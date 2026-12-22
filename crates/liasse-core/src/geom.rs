@@ -1,7 +1,7 @@
 //! Passage entre l'espace d'une page PDF (origine en bas à gauche, non tournée)
 //! et l'espace affiché (origine en haut à gauche, coordonnées de 0 à 1).
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Rect {
     pub x0: f32,
     pub y0: f32,

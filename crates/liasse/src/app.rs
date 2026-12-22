@@ -12,7 +12,7 @@ use egui_phosphor::regular as ph;
 use liasse_core::export::{self, Export};
 use liasse_core::{annot, compose};
 use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
-use liasse_core::index::{Hit, Matching};
+use liasse_core::index::{FIELDS, Hit, Rules};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
 use liasse_core::pages::{self, Info};
 use liasse_core::retouch::Op;
@@ -23,7 +23,7 @@ use crate::desktop::Desktop;
 use crate::dialog::{Adjusting, Dialog, TextTarget};
 use crate::scan::{Listing, Request, Scanner};
 use crate::devices::{Capture, News, Scanners};
-use crate::settings::{Pane, QUICK, Root, Settings, SortBy, ThemeChoice, ViewMode, paperport_folder};
+use crate::settings::{PageLayout, Pane, QUICK, Root, Settings, SortBy, ThemeChoice, ViewMode, paperport_folder};
 use crate::theme;
 use crate::viewer::{Tool, Viewer, Zoom};
 use crate::widgets::{ThumbStore, app_icon, main_menu_button, menu_choice, menu_item, quick_button, ribbon_button, ribbon_menu};
@@ -94,6 +94,7 @@ enum Picked {
     Import(PathBuf, Vec<PathBuf>),
     Root(PathBuf),
     ScanFolder(PathBuf),
+    StampPicture(PathBuf),
     Insert(PathBuf, usize, PathBuf),
     CopyTo(Vec<PathBuf>, PathBuf),
     MoveTo(Vec<PathBuf>, PathBuf),
@@ -120,11 +121,23 @@ pub enum Scope {
     Everywhere,
 }
 
+/// Ordre des résultats d'une recherche.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HitSort {
+    #[default]
+    Best,
+    Name,
+    Folder,
+    Newest,
+    Largest,
+}
+
 #[derive(Default)]
 pub struct SearchState {
     pub text: String,
     pub scope: Scope,
-    pub matching: Matching,
+    pub rules: Rules,
+    pub sort: HitSort,
     /// `None` tant qu'aucune réponse n'est arrivée.
     pub hits: Option<Vec<Hit>>,
     sent: Option<SearchQuery>,
@@ -175,6 +188,7 @@ pub struct App {
     toasts: Vec<Toast>,
     /// PDF fait des pages copiées.
     copied_pages: Option<Arc<Vec<u8>>>,
+    copied_annotation: Option<annot::Annotation>,
     indexing: usize,
     /// Pages numérisées à lire, et si cet ordinateur sait le faire.
     reading: (usize, bool),
@@ -254,6 +268,7 @@ impl App {
             icon: Arc::new(app_icon()),
             toasts: Vec::new(),
             copied_pages: None,
+            copied_annotation: None,
             indexing: 0,
             reading: (0, true),
             now: 0.0,
@@ -335,7 +350,8 @@ impl App {
             }
         };
         self.engine.open(path.clone(), stamp, None);
-        let viewer = Viewer::new(path, stamp);
+        let mut viewer = Viewer::new(path, stamp);
+        viewer.zoom = self.settings.first_zoom;
         if self.viewer.is_some() {
             return Some(self.viewer.insert(viewer));
         }
@@ -375,6 +391,13 @@ impl App {
     pub fn set_scale(&mut self, scale: f32) {
         self.settings.interface_scale = scale;
         self.ctx.set_zoom_factor(scale);
+    }
+
+    /// Adresse web ou de courriel, dans le programme choisi sous Windows.
+    pub fn open_link(&mut self, address: &str) {
+        if let Err(e) = open::that_detached(address) {
+            self.toast(format!("Impossible d'ouvrir ce lien : {e}"), true);
+        }
     }
 
     fn open_external(&mut self, path: &Path) {
@@ -494,7 +517,13 @@ impl App {
             PastePages => settled && editable && self.copied_pages.is_some(),
             FourUp | ContactSheet | Compose => settled && one && kinds[0].viewable(),
             BlankPdf => self.viewer.is_none() && self.desktop.folder.is_some(),
-            DeleteAnnotation => viewer.is_some_and(|v| v.selected_annotation.is_some()),
+            DeleteAnnotation | EditAnnotation | CopyAnnotation => {
+                settled && viewer.is_some_and(|v| v.selected_annotation.is_some())
+            }
+            PasteAnnotation => settled && editable && self.copied_annotation.is_some(),
+            HideAnnotations => editable,
+            Layout | LayoutContinuous | LayoutSingle | LayoutDouble => viewer.is_some(),
+            Marks => viewer.is_some_and(Viewer::has_marks),
         }
     }
 
@@ -509,6 +538,11 @@ impl App {
             Command::SortSize => self.settings.sort == SortBy::Size,
             Command::SortKind => self.settings.sort == SortBy::Kind,
             Command::SortDate => self.settings.sort == SortBy::Date,
+            Command::LayoutContinuous => self.settings.page_layout == PageLayout::Continuous,
+            Command::LayoutSingle => self.settings.page_layout == PageLayout::Single,
+            Command::LayoutDouble => self.settings.page_layout == PageLayout::Double,
+            Command::Marks => self.viewer.as_ref().is_some_and(|v| v.show_marks),
+            Command::HideAnnotations => self.viewer.as_ref().is_some_and(|v| v.hide_notes),
             _ => self
                 .viewer
                 .as_ref()
@@ -795,6 +829,33 @@ impl App {
                 });
             }
             DeleteAnnotation => self.delete_annotation(),
+            EditAnnotation => {
+                if let Some((path, page, index)) = self.chosen_annotation() {
+                    self.edit_annotation(path, page, index);
+                }
+            }
+            CopyAnnotation => {
+                let Some((path, page, index)) = self.chosen_annotation() else { return };
+                match annot::read(&path, page, index) {
+                    Ok(annotation) => {
+                        self.copied_annotation = Some(annotation);
+                        self.toast("Annotation copiée. Allez à une page, puis « Coller ».", false);
+                    }
+                    Err(e) => self.toast(format!("{e:#}"), true),
+                }
+            }
+            PasteAnnotation => {
+                let (Some(viewer), Some(copied)) = (&mut self.viewer, &mut self.copied_annotation) else { return };
+                // Un peu plus loin à chaque fois, pour la voir.
+                copied.map(annot::Map::shift([12.0, -12.0]));
+                viewer.add_annotation(viewer.current, copied.clone());
+            }
+            HideAnnotations => {
+                if let Some(viewer) = &mut self.viewer {
+                    viewer.hide_notes = !viewer.hide_notes;
+                    viewer.selected_annotation = None;
+                }
+            }
             Enhance | Straighten | CleanEdges | FillHoles | Despeckle | TrimMargins | Sharpen | Grayscale | BlackWhite
             | InvertColors => {
                 let op = match command {
@@ -868,8 +929,17 @@ impl App {
             _ => {
                 if let Some(viewer) = &mut self.viewer {
                     match command {
-                        PreviousPage => viewer.go_to_page(viewer.current.saturating_sub(1)),
-                        NextPage => viewer.go_to_page(viewer.current + 1),
+                        PreviousPage => viewer.turn(false, self.settings.page_layout),
+                        NextPage => viewer.turn(true, self.settings.page_layout),
+                        LayoutContinuous | LayoutSingle | LayoutDouble => {
+                            self.settings.page_layout = match command {
+                                LayoutSingle => PageLayout::Single,
+                                LayoutDouble => PageLayout::Double,
+                                _ => PageLayout::Continuous,
+                            };
+                            viewer.start_at(viewer.current);
+                        }
+                        Marks => viewer.show_marks = !viewer.show_marks,
                         ZoomIn => viewer.zoom_by(1.25),
                         ZoomOut => viewer.zoom_by(0.8),
                         FirstPage => viewer.go_to_page(0),
@@ -1201,12 +1271,45 @@ impl App {
         let size = self.settings.text_size;
         let color = self.annotation_color();
         if let Some(viewer) = &mut self.viewer {
-            viewer.add_text(target, text, size, color);
+            viewer.add_text(target, text, size, color, self.settings.annotation_style);
         }
     }
 
     pub fn annotation_color(&self) -> annot::Color {
         self.settings.annotation_color.map(|c| c as f32 / 255.0)
+    }
+
+    fn chosen_annotation(&self) -> Option<(PathBuf, usize, usize)> {
+        let viewer = self.viewer.as_ref()?;
+        let (page, index) = viewer.selected_annotation?;
+        Some((viewer.path.clone(), page, index))
+    }
+
+    pub fn edit_annotation(&mut self, path: PathBuf, page: usize, index: usize) {
+        match annot::read(&path, page, index) {
+            Ok(annotation) => self.dialog = Some(Dialog::EditAnnotation { page, index, annotation }),
+            Err(e) => self.toast(format!("{e:#}"), true),
+        }
+    }
+
+    /// Garde une copie de l'image choisie : l'original peut disparaître.
+    fn add_stamp_picture(&mut self, file: &Path) {
+        let folder = self.data.join("tampons");
+        let copy = || -> Result<PathBuf> {
+            let image = liasse_core::images::load(file, 0)?;
+            std::fs::create_dir_all(&folder)?;
+            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+            let place = library::free_path(&folder, &stem, "png");
+            image.save(&place)?;
+            Ok(place)
+        };
+        match copy() {
+            Ok(place) => {
+                self.settings.stamp_pictures.push(place.clone());
+                self.settings.stamp_picture = Some(place);
+            }
+            Err(e) => self.toast(format!("Cette image ne peut pas servir de tampon : {e:#}"), true),
+        }
     }
 
     fn delete_annotation(&mut self) {
@@ -1315,8 +1418,15 @@ impl App {
                     }
                     self.thumbs.put(ctx, key, image, pages);
                 }
-                Event::Indexing { left } => self.indexing = left,
-                Event::Reading { left, ready } => self.reading = (left, ready),
+                // Ce qui vient d'être lu répond peut-être à la recherche affichée.
+                Event::Indexing { left } => {
+                    self.indexing = left;
+                    self.search_again();
+                }
+                Event::Reading { left, ready } => {
+                    self.reading = (left, ready);
+                    self.search_again();
+                }
                 Event::Search { query, hits } => {
                     if self.search.sent.as_ref().is_some_and(|q| q.text == query) {
                         match hits {
@@ -1409,6 +1519,7 @@ impl App {
                                 *custom = Some(found);
                             }
                         }
+                        Picked::StampPicture(path) => self.add_stamp_picture(&path),
                         Picked::ScanFolder(path) => self.move_capture(path),
                         Picked::Root(path) => self.add_root(path),
                         Picked::Insert(path, at, file) => {
@@ -1423,6 +1534,7 @@ impl App {
                     match copied {
                         Ok(bytes) => {
                             self.copied_pages = Some(Arc::new(bytes));
+                            self.copied_annotation = None;
                             self.toast("Pages copiées. Ouvrez un PDF, puis « Coller la page ».", false);
                         }
                         Err(e) => self.toast(e, true),
@@ -1497,6 +1609,12 @@ impl App {
         self.refresh();
     }
 
+    fn search_again(&self) {
+        if let Some(query) = &self.search.sent {
+            self.engine.search(query.clone());
+        }
+    }
+
     fn update_search(&mut self) {
         let text = self.search.text.trim().to_owned();
         if text.is_empty() {
@@ -1508,7 +1626,7 @@ impl App {
             (Scope::Everywhere, _) | (_, None) => self.settings.root_paths(),
             (_, Some(folder)) => vec![folder.clone()],
         };
-        let query = SearchQuery { text, scope, matching: self.search.matching };
+        let query = SearchQuery { text, scope, rules: self.search.rules };
         if self.search.sent.as_ref() != Some(&query) {
             self.search.sent = Some(query.clone());
             self.engine.search(query);
@@ -1549,10 +1667,13 @@ impl App {
             return;
         }
         let document = self.viewer.is_some();
+        let note = self.viewer.as_ref().is_some_and(|v| v.selected_annotation.is_some());
+        let copy = if note { Command::CopyAnnotation } else { Command::CopyPages };
+        let paste = if self.copied_annotation.is_some() { Command::PasteAnnotation } else { Command::PastePages };
         let command = ctx.input(|i| {
             i.events.iter().find_map(|event| match event {
-                egui::Event::Copy if document => Some(Command::CopyPages),
-                egui::Event::Paste(_) if document => Some(Command::PastePages),
+                egui::Event::Copy if document => Some(copy),
+                egui::Event::Paste(_) if document => Some(paste),
                 egui::Event::Cut if document => None,
                 egui::Event::Copy => Some(Command::Copy),
                 egui::Event::Cut => Some(Command::Cut),
@@ -1560,7 +1681,7 @@ impl App {
                 _ => None,
             })
         });
-        let pasted = pasted.then_some(if document { Command::PastePages } else { Command::Paste });
+        let pasted = pasted.then_some(if document { paste } else { Command::Paste });
         if let Some(command) = command.or(pasted) {
             self.execute(ctx, command);
         }
@@ -1664,16 +1785,38 @@ impl App {
             Scope::Subfolders => "Avec sous-dossiers",
             Scope::Everywhere => "Partout",
         };
-        let choice = egui::ComboBox::from_id_salt("portee").selected_text(scope(self.search.scope));
+        let choice = egui::ComboBox::from_id_salt("portee")
+            .selected_text(scope(self.search.scope))
+            .height(640.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let choice = choice.show_ui(ui, |ui| {
             for value in [Scope::Folder, Scope::Subfolders, Scope::Everywhere] {
                 ui.selectable_value(&mut self.search.scope, value, scope(value));
             }
             ui.separator();
-            let mut phrase = self.search.matching == Matching::Phrase;
-            if ui.checkbox(&mut phrase, "Phrase exacte").changed() {
-                self.search.matching = if phrase { Matching::Phrase } else { Matching::Words };
-            }
+            let rules = &mut self.search.rules;
+            ui.checkbox(&mut rules.phrase, "Phrase exacte");
+            ui.add_enabled(!rules.phrase, egui::Checkbox::new(&mut rules.whole, "Mots entiers"));
+            ui.checkbox(&mut rules.case, "Respecter les majuscules");
+            ui.add_enabled(!rules.phrase && !rules.case, egui::Checkbox::new(&mut rules.near, "Accepter les fautes"))
+                .on_hover_text("Trouve aussi « facutre » ou un mot mal lu par le scanner. Les nombres restent exacts.");
+            ui.separator();
+            ui.label("Chercher dans");
+            egui::Grid::new("champs").show(ui, |ui| {
+                for (i, (_, name)) in FIELDS.iter().enumerate() {
+                    let every = (1u8 << FIELDS.len()) - 1;
+                    let mut fields = if rules.fields == 0 { every } else { rules.fields };
+                    let mut on = fields & (1 << i) != 0;
+                    if ui.checkbox(&mut on, *name).changed() {
+                        fields ^= 1 << i;
+                        // Rien de coché ne trouverait rien : tout revient.
+                        rules.fields = if fields == every { 0 } else { fields };
+                    }
+                    if i % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+            });
         });
         choice.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Où chercher"));
     }
@@ -1726,12 +1869,6 @@ impl App {
                         });
                     }
                 }
-                if self.tab == Tab::Annotation {
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-                    self.annotation_options(ui);
-                }
             });
         });
         if let Some(command) = run {
@@ -1741,21 +1878,72 @@ impl App {
 
     fn annotation_options(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label("Couleur");
         ui.color_edit_button_srgb(&mut self.settings.annotation_color).on_hover_text("Couleur");
-        match self.viewer.as_ref().map(|v| v.tool) {
+        let tool = self.viewer.as_ref().map(|v| v.tool);
+        let mut opacity = self.settings.annotation_style.opacity * 100.0;
+        ui.label("Opacité");
+        if ui.add(egui::DragValue::new(&mut opacity).range(10.0..=100.0).speed(1.0).suffix(" %").fixed_decimals(0)).changed() {
+            self.settings.annotation_style.opacity = opacity / 100.0;
+        }
+        match tool {
             Some(Tool::Pencil | Tool::Line | Tool::Arrow | Tool::Rectangle) => {
+                ui.checkbox(&mut self.settings.annotation_style.dashed, "Pointillés");
+                if tool == Some(Tool::Arrow) {
+                    ui.checkbox(&mut self.settings.annotation_style.double, "Deux pointes");
+                }
                 ui.label("Épaisseur");
                 ui.add(egui::DragValue::new(&mut self.settings.line_width).range(0.5..=20.0).speed(0.1).suffix(" pt"));
             }
             Some(Tool::TextBox) => {
                 ui.label("Taille");
                 ui.add(egui::DragValue::new(&mut self.settings.text_size).range(5.0..=72.0).speed(0.25).suffix(" pt"));
+                text_style(ui, &mut self.settings.annotation_style);
             }
             Some(Tool::Stamp) => {
-                ui.label("Texte du tampon");
-                ui.add(egui::TextEdit::singleline(&mut self.settings.stamp).desired_width(130.0));
+                self.stamp_options(ui);
             }
             _ => {}
+        }
+    }
+
+    fn stamp_options(&mut self, ui: &mut Ui) {
+        let settings = &mut self.settings;
+        let chosen = settings.stamp_picture.as_deref().map_or_else(|| settings.stamp.clone(), stem);
+        let mut add = false;
+        ui.label("Tampon");
+        let list = egui::ComboBox::from_id_salt("tampon").selected_text(chosen).width(150.0);
+        list.show_ui(ui, |ui| {
+            for text in ["PAYÉ", "REÇU", "URGENT", "COPIE", "BROUILLON", "APPROUVÉ", "REFUSÉ", "CONFIDENTIEL"] {
+                let current = settings.stamp_picture.is_none() && settings.stamp == text;
+                if ui.selectable_label(current, text).clicked() {
+                    (settings.stamp, settings.stamp_picture) = (text.into(), None);
+                }
+            }
+            ui.separator();
+            for picture in &settings.stamp_pictures {
+                let current = settings.stamp_picture.as_ref() == Some(picture);
+                if ui.selectable_label(current, stem(picture)).clicked() {
+                    settings.stamp_picture = Some(picture.clone());
+                }
+            }
+            add = ui.button("Ajouter une image…").on_hover_text("Une signature ou un logo, par exemple.").clicked();
+        });
+        if settings.stamp_picture.is_none() {
+            let edit = ui.add(egui::TextEdit::singleline(&mut settings.stamp).desired_width(130.0));
+            edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Texte du tampon"));
+            ui.checkbox(&mut settings.stamp_date, "Avec la date");
+        } else if ui.button("Retirer cette image").clicked()
+            && let Some(picture) = settings.stamp_picture.take()
+        {
+            settings.stamp_pictures.retain(|p| *p != picture);
+            let _ = std::fs::remove_file(picture);
+        }
+        if add {
+            self.pick(|| {
+                let dialog = rfd::FileDialog::new().set_title("Image du tampon");
+                dialog.add_filter("Images", &["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff"]).pick_file().map(Picked::StampPicture)
+            });
         }
     }
 
@@ -1945,6 +2133,13 @@ impl App {
         let bar = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(10, 6));
         Panel::top("entete").frame(bar).show(ui, |ui| self.header(ui));
         Panel::top("ruban").frame(bar).show(ui, |ui| self.ribbon(ui));
+        // Sous le ruban : au bout, ces réglages sortiraient d'une petite fenêtre.
+        if self.viewer.is_some() && self.tab == Tab::Annotation {
+            Panel::top("reglages").frame(bar).show(ui, |ui| {
+                ui.set_min_height(30.0);
+                ui.horizontal_wrapped(|ui| self.annotation_options(ui));
+            });
+        }
         if self.viewer.is_none() && self.update.message().is_some() {
             let offer = Frame::new().fill(p.accent.gamma_multiply(0.2)).inner_margin(Margin::symmetric(12, 8));
             Panel::top("version").frame(offer).show(ui, |ui| self.update_bar(ui));
@@ -1987,6 +2182,32 @@ impl App {
             let _ = capture.write(&mut history);
         }
     }
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Police, graisse et alignement d'un texte posé sur une page.
+pub fn text_style(ui: &mut Ui, style: &mut annot::Style) {
+    let fonts = [(annot::Font::Helvetica, "Simple"), (annot::Font::Times, "Livre"), (annot::Font::Courier, "Machine à écrire")];
+    let name = fonts.iter().find(|(font, _)| *font == style.font).map_or("", |(_, name)| name);
+    let list = egui::ComboBox::from_id_salt("police").selected_text(name).show_ui(ui, |ui| {
+        for (font, name) in fonts {
+            ui.selectable_value(&mut style.font, font, name);
+        }
+    });
+    list.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Police"));
+    ui.toggle_value(&mut style.bold, ph::TEXT_B).on_hover_text("Gras");
+    ui.toggle_value(&mut style.italic, ph::TEXT_ITALIC).on_hover_text("Italique");
+    for (align, icon, name) in [
+        (annot::Align::Left, ph::TEXT_ALIGN_LEFT, "À gauche"),
+        (annot::Align::Center, ph::TEXT_ALIGN_CENTER, "Au centre"),
+        (annot::Align::Right, ph::TEXT_ALIGN_RIGHT, "À droite"),
+    ] {
+        ui.selectable_value(&mut style.align, align, icon).on_hover_text(name);
+    }
+    ui.checkbox(&mut style.bare, "Sans cadre");
 }
 
 /// Document dont parle une réponse du moteur.

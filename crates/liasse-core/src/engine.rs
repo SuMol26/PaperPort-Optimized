@@ -20,7 +20,7 @@ use pdfium_render::prelude::*;
 
 use crate::annot::Existing;
 use crate::geom::{PageGeom, Rect};
-use crate::index::{Hit, Index, Matching, Record, Unread};
+use crate::index::{Hit, Index, Record, Rules, Unread};
 use crate::library::{Kind, Stamp, walk};
 use crate::pages::Info;
 use crate::thumbs::{self, ThumbCache};
@@ -40,6 +40,8 @@ pub struct PageKey {
     pub page: usize,
     /// Largeur de rendu, en pixels.
     pub width: u32,
+    /// Avec ses annotations.
+    pub notes: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -47,6 +49,29 @@ pub struct DocInfo {
     /// Taille affichée de chaque page. En points pour un PDF, en pixels pour une image.
     pub sizes: Vec<[f32; 2]>,
     pub info: Info,
+    pub marks: Vec<Mark>,
+}
+
+/// Signet d'un PDF.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub title: String,
+    pub depth: usize,
+    pub page: Option<usize>,
+}
+
+/// Lien posé sur une page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub rect: Rect,
+    pub target: Target,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Page(usize),
+    /// Page web ou adresse de courriel.
+    Web(String),
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +86,7 @@ pub enum OpenError {
 pub struct PageData {
     pub geom: PageGeom,
     pub annotations: Vec<Existing>,
+    pub links: Vec<Link>,
 }
 
 pub enum Event {
@@ -86,7 +112,7 @@ pub type ReadPage = Box<dyn FnMut(&RgbImage) -> Result<Vec<Word>>>;
 pub struct SearchQuery {
     pub text: String,
     pub scope: Vec<PathBuf>,
-    pub matching: Matching,
+    pub rules: Rules,
 }
 
 enum Job {
@@ -105,6 +131,7 @@ struct Find {
     path: PathBuf,
     stamp: Stamp,
     query: String,
+    rules: Rules,
     order: VecDeque<usize>,
 }
 
@@ -238,7 +265,7 @@ impl Engine {
                     query = newer;
                 }
                 let hits = index
-                    .search(&query.text, &query.scope, query.matching, 500)
+                    .search(&query.text, &query.scope, query.rules, 500)
                     .map_err(|e| e.to_string());
                 s.send(Event::Search { query: query.text, hits });
             }
@@ -398,7 +425,7 @@ impl Engine {
             return Some(folder);
         }
         let query = format!("{} {}", found.kind?, found.sender.as_deref()?);
-        let hits = Index::open(&self.index).ok()?.search(&query, roots, Matching::Words, 60).ok()?;
+        let hits = Index::open(&self.index).ok()?.search(&query, roots, Rules::default(), 60).ok()?;
         let mut count: HashMap<&Path, usize> = HashMap::new();
         for hit in &hits {
             *count.entry(hit.path.parent()?).or_default() += 1;
@@ -428,11 +455,12 @@ impl Engine {
     }
 
     /// Cherche dans un document, en commençant par la page `from`. Remplace la recherche en cours.
-    pub fn find(&self, path: PathBuf, stamp: Stamp, query: String, from: usize, count: usize) {
+    pub fn find(&self, path: PathBuf, stamp: Stamp, query: String, rules: Rules, from: usize, count: usize) {
         self.shared.lock().find = (!query.trim().is_empty()).then(|| Find {
             path,
             stamp,
             query,
+            rules,
             order: (from..count).chain(0..from.min(count)).collect(),
         });
         self.shared.wake.notify_all();
@@ -628,7 +656,7 @@ enum PdfWork {
     Page(PageKey),
     Thumb(ThumbKey),
     /// Page suivante de la recherche en cours.
-    Find(PathBuf, Stamp, String, usize, bool),
+    Find(PathBuf, Stamp, String, Rules, usize, bool),
     Index(PathBuf, Stamp, usize),
     IndexPage,
 }
@@ -782,8 +810,8 @@ impl PdfWorker {
                     let made = guard(|| self.thumb(&key));
                     finish_thumb(&shared, &self.cache, key, made);
                 }
-                PdfWork::Find(path, stamp, query, page, last) => {
-                    if let Ok(rects) = guard(|| self.find(&path, stamp, &query, page))
+                PdfWork::Find(path, stamp, query, rules, page, last) => {
+                    if let Ok(rects) = guard(|| self.find(&path, stamp, &query, rules, page))
                         && !rects.is_empty()
                     {
                         shared.send(Event::Found { path: path.clone(), query: query.clone(), page, rects });
@@ -806,7 +834,7 @@ impl PdfWorker {
                 }
                 let result = if Kind::of(&path) == Kind::Image {
                     guard(|| images::page_sizes(&path))
-                        .map(|sizes| DocInfo { sizes, info: Info::default() })
+                        .map(|sizes| DocInfo { sizes, info: Info::default(), marks: Vec::new() })
                         .map_err(|e| OpenError::Other(e.to_string()))
                 } else {
                     self.open_document(&path, stamp)
@@ -929,14 +957,14 @@ impl PdfWorker {
                 .iter()
                 .map(|r| [r.width().value.max(1.0), r.height().value.max(1.0)])
                 .collect();
-            Ok(DocInfo { sizes, info: info(doc) })
+            Ok(DocInfo { sizes, info: info(doc), marks: marks(doc) })
         })
         .map_err(|e| OpenError::Other(e.to_string()))
     }
 
     fn page(&mut self, key: &PageKey) -> Result<(RgbaImage, PageData)> {
         let page = self.document(&key.path, key.stamp)?.pages().get(key.page as PdfPageIndex)?;
-        let image = render(&page, PdfRenderConfig::new().set_target_width(key.width as Pixels))?;
+        let image = render(&page, PdfRenderConfig::new().set_target_width(key.width as Pixels).render_annotations(key.notes))?;
         let annotations = page
             .annotations()
             .iter()
@@ -958,7 +986,15 @@ impl PdfWorker {
                 })
             })
             .collect();
-        Ok((image, PageData { geom: geometry(&page)?, annotations }))
+        let links = page
+            .links()
+            .iter()
+            .filter_map(|link| {
+                let target = target(link.destination(), link.action())?;
+                Some(Link { rect: rect(&link.rect().ok()?), target })
+            })
+            .collect();
+        Ok((image, PageData { geom: geometry(&page)?, annotations, links }))
     }
 
     fn thumb(&mut self, key: &ThumbKey) -> Result<(RgbImage, u32)> {
@@ -980,15 +1016,15 @@ impl PdfWorker {
         work(&doc)
     }
 
-    fn find(&mut self, path: &Path, stamp: Stamp, query: &str, page: usize) -> Result<Vec<Rect>> {
-        let read = words::find(&self.index.words(path, stamp, page)?, query);
+    fn find(&mut self, path: &Path, stamp: Stamp, query: &str, rules: Rules, page: usize) -> Result<Vec<Rect>> {
+        let read = words::find(&self.index.words(path, stamp, page)?, query, rules);
         if Kind::of(path) == Kind::Image {
             return Ok(read);
         }
         let page = self.document(path, stamp)?.pages().get(page as PdfPageIndex)?;
         let geom = geometry(&page)?;
         let text = page.text()?;
-        let search = text.search(query, &PdfSearchOptions::new())?;
+        let search = text.search(query, &PdfSearchOptions::new().match_case(rules.case).match_whole_word(rules.whole))?;
         let mut found: Vec<Rect> = search
             .iter(PdfSearchDirection::SearchForward)
             .flat_map(|segments| {
@@ -1087,7 +1123,7 @@ fn pick_pdf(q: &mut Queue, resume: bool) -> Option<PdfWork> {
     if let Some(find) = &mut q.find {
         let page = find.order.pop_front();
         let last = find.order.is_empty();
-        let work = page.map(|page| PdfWork::Find(find.path.clone(), find.stamp, find.query.clone(), page, last));
+        let work = page.map(|page| PdfWork::Find(find.path.clone(), find.stamp, find.query.clone(), find.rules, page, last));
         if last {
             q.find = None;
         }
@@ -1148,6 +1184,43 @@ fn geometry(page: &PdfPage) -> Result<PageGeom> {
         PdfPageRenderRotation::Degrees270 => 270,
     };
     Ok(PageGeom { bounds, rotation })
+}
+
+/// Signets, dans l'ordre où ils se lisent. Un fichier abîmé peut en faire une boucle.
+fn marks(doc: &PdfDocument) -> Vec<Mark> {
+    const MOST: usize = 5000;
+    let mut marks = Vec::new();
+    let mut open: Vec<(usize, PdfBookmark)> = doc.bookmarks().root().map(|b| (0, b)).into_iter().collect();
+    while let Some((depth, mark)) = open.pop() {
+        if marks.len() == MOST {
+            break;
+        }
+        let page = match target(mark.destination(), mark.action()) {
+            Some(Target::Page(page)) => Some(page),
+            _ => None,
+        };
+        marks.push(Mark { title: mark.title().unwrap_or_default(), depth, page });
+        open.extend(mark.next_sibling().map(|next| (depth, next)));
+        if depth < 12 {
+            open.extend(mark.first_child().map(|child| (depth + 1, child)));
+        }
+    }
+    marks
+}
+
+/// Où mène un lien. Rien pour ce qui lancerait un programme ou ouvrirait un autre fichier.
+fn target(destination: Option<PdfDestination>, action: Option<PdfAction>) -> Option<Target> {
+    let page = |d: PdfDestination| Some(Target::Page(usize::try_from(d.page_index().ok()?).ok()?));
+    if let Some(found) = destination.and_then(page) {
+        return Some(found);
+    }
+    let action = action?;
+    if let Some(local) = action.as_local_destination_action() {
+        return page(local.destination().ok()?);
+    }
+    let address = action.as_uri_action()?.uri().ok()?;
+    let start = address.to_ascii_lowercase();
+    ["http://", "https://", "mailto:"].iter().any(|s| start.starts_with(s)).then_some(Target::Web(address))
 }
 
 fn info(doc: &PdfDocument) -> Info {

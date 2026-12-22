@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use liasse_core::annot::{self, Annotation, Edit, Shape};
-use liasse_core::engine::{Engine, Event, OpenError, PageKey, SearchQuery, ThumbKey};
+use liasse_core::annot::{self, Align, Annotation, Edit, Map, Shape, Style};
+use liasse_core::engine::{Engine, Event, OpenError, PageKey, SearchQuery, Target, ThumbKey};
 use liasse_core::geom::Rect;
-use liasse_core::index::Matching;
+use liasse_core::index::Rules;
 use liasse_core::library::{History, Stamp};
 use liasse_core::pages::{self, Info};
 use liasse_core::compose::{self, Corner, Numbering};
@@ -162,7 +162,7 @@ fn wait<T>(engine: &Engine, mut pick: impl FnMut(Event) -> Option<T>) -> T {
 
 fn render(path: &Path, page: usize, width: u32) -> (image::RgbaImage, liasse_core::engine::PageData) {
     let (_dir, engine) = engine();
-    let key = PageKey { path: path.into(), stamp: Stamp::of(path).unwrap(), page, width };
+    let key = PageKey { path: path.into(), stamp: Stamp::of(path).unwrap(), page, width, notes: true };
     engine.want(vec![], vec![key]);
     wait(&engine, |e| match e {
         Event::Page { image, data, .. } => Some((image.unwrap(), data.unwrap())),
@@ -180,6 +180,7 @@ fn annotations_show_where_they_were_drawn_on_rotated_pages() {
         let edit = Edit::Add(Annotation {
             shape: Shape::Highlight(data.geom.rect_to_pdf(area)),
             color: [1.0, 1.0, 0.0],
+            style: Style::default(),
         });
         std::fs::write(&a, annot::apply(&a, &[(0, edit.clone())]).unwrap()).unwrap();
         let (image, data) = render(&a, 0, 400);
@@ -210,7 +211,7 @@ fn every_annotation_can_be_added_moved_and_deleted() {
     let count = shapes.len();
     let (blank, _) = render(&a, 1, 400);
     for shape in shapes {
-        let edit = Edit::Add(Annotation { shape, color: [0.8, 0.1, 0.1] });
+        let edit = Edit::Add(Annotation { shape, color: [0.8, 0.1, 0.1], style: Style::default() });
         std::fs::write(&a, annot::apply(&a, &[(1, edit.clone())]).unwrap()).unwrap();
         let (now, _) = render(&a, 1, 400);
         assert_ne!(now, blank, "{edit:?} ne se voit pas");
@@ -219,7 +220,7 @@ fn every_annotation_can_be_added_moved_and_deleted() {
     assert_eq!(before.annotations.len(), count);
     assert_eq!(before.annotations[4].contents, "Payé (été) \\ 20 €");
     for index in 0..count {
-        let edit = Edit::Move { index, by: [10.0, -5.0] };
+        let edit = Edit::Map { index, map: Map::shift([10.0, -5.0]) };
         std::fs::write(&a, annot::apply(&a, &[(1, edit.clone())]).unwrap()).unwrap();
     }
     let (_, after) = render(&a, 1, 100);
@@ -230,6 +231,42 @@ fn every_annotation_can_be_added_moved_and_deleted() {
         std::fs::write(&a, annot::apply(&a, &[(1, Edit::Delete(0))]).unwrap()).unwrap();
     }
     assert_eq!(render(&a, 1, 400).0, blank);
+}
+
+#[test]
+fn an_annotation_is_read_again_changed_and_resized() {
+    let (dir, a, _) = setup();
+    let rect = Rect { x0: 30.0, y0: 100.0, x1: 130.0, y1: 150.0 };
+    let save = |edit: Edit| std::fs::write(&a, annot::apply(&a, &[(1, edit)]).unwrap()).unwrap();
+    let style = Style { opacity: 0.5, bold: true, align: Align::Right, bare: true, ..Style::default() };
+    let shape = Shape::TextBox { rect, text: "à payer".into(), size: 14.0 };
+    let mut note = Annotation { shape, color: [0.0, 0.0, 1.0], style };
+    save(Edit::Add(note.clone()));
+    assert_eq!(annot::read(&a, 1, 0).unwrap(), note);
+    *note.text_mut().unwrap() = "payé".into();
+    save(Edit::Change { index: 0, annotation: note.clone() });
+    let larger = Rect { x1: 180.0, y0: 80.0, ..rect };
+    save(Edit::Map { index: 0, map: Map::between(rect, larger) });
+    note.shape = Shape::TextBox { rect: larger, text: "payé".into(), size: 14.0 };
+    let Shape::TextBox { rect: now, text, size } = annot::read(&a, 1, 0).unwrap().shape else { panic!() };
+    assert_eq!((text.as_str(), size), ("payé", 14.0));
+    assert!((now.x1 - 180.0).abs() < 0.1 && (now.y0 - 80.0).abs() < 0.1);
+
+    // Une image posée comme tampon, étirée sans être relue.
+    let file = dir.path().join("signature.png");
+    image::RgbaImage::from_fn(40, 20, |x, _| image::Rgba([200, 0, 0, if x < 20 { 255 } else { 0 }])).save(&file).unwrap();
+    let picture = Shape::Picture { rect: Rect { x0: 20.0, y0: 200.0, x1: 60.0, y1: 220.0 }, file: file.clone() };
+    save(Edit::Add(Annotation { shape: picture, color: [0.0; 3], style: Style::default() }));
+    std::fs::remove_file(file).unwrap();
+    save(Edit::Map { index: 1, map: Map { scale: [2.0, 2.0], shift: [0.0, -200.0] } });
+    let (image, data) = render(&a, 1, 400);
+    let r = data.geom.rect_to_view(data.annotations[1].rect);
+    let at = |x: f32| {
+        let y = (r.y0 + r.y1) / 2.0;
+        image.get_pixel((x * image.width() as f32) as u32, (y * image.height() as f32) as u32).0
+    };
+    assert_eq!(at(r.x0 + (r.x1 - r.x0) * 0.25), [200, 0, 0, 255]);
+    assert_eq!(at(r.x0 + (r.x1 - r.x0) * 0.75), [255, 255, 255, 255]);
 }
 
 #[test]
@@ -273,7 +310,7 @@ fn library_is_indexed_searched_and_kept_up_to_date() {
     std::fs::write(docs.path().join("abime.pdf"), b"%PDF-1.4 rien").unwrap();
     let root = docs.path().to_path_buf();
     let search = |text: &str| {
-        engine.search(SearchQuery { text: text.into(), scope: vec![root.clone()], matching: Matching::Words });
+        engine.search(SearchQuery { text: text.into(), scope: vec![root.clone()], rules: Rules::default() });
         wait(&engine, |e| match e {
             Event::Search { hits, .. } => Some(hits.unwrap()),
             _ => None,
@@ -340,7 +377,7 @@ fn find_reports_positions_on_the_right_page() {
     let (_dir, a, _) = setup();
     let (_data, engine) = engine();
     let stamp = Stamp::of(&a).unwrap();
-    engine.find(a.clone(), stamp, "TROIS".into(), 0, 3);
+    engine.find(a.clone(), stamp, "TROIS".into(), Rules::default(), 0, 3);
     let (page, rects) = wait(&engine, |e| match e {
         Event::Found { page, rects, .. } => Some((page, rects)),
         _ => None,
@@ -348,6 +385,60 @@ fn find_reports_positions_on_the_right_page() {
     assert_eq!((page, rects.len()), (2, 1));
     // Le texte est à 20 points du bord gauche et 250 du bas, sur 200 × 300.
     assert!((rects[0].x0 - 0.1).abs() < 0.02 && rects[0].y1 > 0.12 && rects[0].y1 < 0.2);
+}
+
+#[test]
+fn bookmarks_and_links_lead_somewhere() {
+    let (_dir, a, _) = setup();
+    let mut doc = Document::load(&a).unwrap();
+    let kids: Vec<_> = doc.get_pages().into_values().collect();
+    let go = |page: usize| Object::Array(vec![kids[page].into(), "Fit".into()]);
+    let (root, one, inside, two) = (doc.new_object_id(), doc.new_object_id(), doc.new_object_id(), doc.new_object_id());
+    let title = |t: &str| lopdf::text_string(t);
+    doc.set_object(root, dictionary! { "First" => one, "Last" => two, "Count" => 3 });
+    doc.set_object(one, dictionary! {
+        "Title" => title("Début"), "Parent" => root, "Next" => two, "First" => inside, "Last" => inside, "Count" => 1,
+        "Dest" => go(0),
+    });
+    doc.set_object(inside, dictionary! {
+        "Title" => title("Milieu"), "Parent" => one,
+        "A" => dictionary! { "S" => "GoTo", "D" => go(1) },
+    });
+    // Revient au premier : la lecture ne doit pas tourner sans fin.
+    doc.set_object(two, dictionary! { "Title" => title("Fin"), "Parent" => root, "Prev" => one, "Next" => one });
+    let link = |action: lopdf::Dictionary, x: i64| {
+        Object::Dictionary(dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "A" => action,
+            "Rect" => vec![x.into(), 10.into(), (x + 20).into(), 30.into()],
+        })
+    };
+    let links = vec![
+        link(dictionary! { "S" => "URI", "URI" => title("https://example.org/a") }, 10),
+        link(dictionary! { "S" => "GoTo", "D" => go(2) }, 40),
+        link(dictionary! { "S" => "URI", "URI" => title("file:///c:/windows/notepad.exe") }, 70),
+        link(dictionary! { "S" => "Launch", "F" => title("notepad.exe") }, 100),
+    ];
+    doc.get_object_mut(kids[0]).unwrap().as_dict_mut().unwrap().set("Annots", links);
+    doc.catalog_mut().unwrap().set("Outlines", root);
+    doc.save(&a).unwrap();
+
+    let (_data, engine) = engine();
+    let stamp = Stamp::of(&a).unwrap();
+    engine.open(a.clone(), stamp, None);
+    let marks = wait(&engine, |e| match e {
+        Event::Opened { result, .. } => Some(result.unwrap().marks),
+        _ => None,
+    });
+    let first: Vec<_> = marks.iter().take(3).map(|m| (m.title.as_str(), m.depth, m.page)).collect();
+    assert_eq!(first, [("Début", 0, Some(0)), ("Milieu", 1, Some(1)), ("Fin", 0, None)]);
+    assert!(marks.len() <= 5000);
+    engine.want(vec![], vec![PageKey { path: a.clone(), stamp, page: 0, width: 200, notes: true }]);
+    let data = wait(&engine, |e| match e {
+        Event::Page { data, .. } => data,
+        _ => None,
+    });
+    let targets: Vec<_> = data.links.iter().map(|l| (l.rect.x0, l.target.clone())).collect();
+    assert_eq!(targets, [(10.0, Target::Web("https://example.org/a".into())), (40.0, Target::Page(2))]);
 }
 
 #[test]
@@ -415,7 +506,7 @@ fn scans_are_read(engine: &Engine, root: &Path, scans: &[PathBuf; 2]) {
         Event::Reading { ready: false, .. } => panic!("aucun lecteur de texte"),
         _ => None,
     });
-    engine.search(SearchQuery { text: "facture 2026".into(), scope: vec![root.into()], matching: Matching::Words });
+    engine.search(SearchQuery { text: "facture 2026".into(), scope: vec![root.into()], rules: Rules::default() });
     let mut hits = wait(engine, |e| match e {
         Event::Search { hits, .. } => Some(hits.unwrap().into_iter().map(|h| h.path).collect::<Vec<_>>()),
         _ => None,
@@ -424,7 +515,7 @@ fn scans_are_read(engine: &Engine, root: &Path, scans: &[PathBuf; 2]) {
     assert_eq!(hits, scans);
     for path in scans {
         let stamp = Stamp::of(path).unwrap();
-        engine.find(path.clone(), stamp, "facture".into(), 0, 1);
+        engine.find(path.clone(), stamp, "facture".into(), Rules::default(), 0, 1);
         let rects = wait(engine, |e| match e {
             Event::Found { rects, .. } => Some(rects),
             Event::FindDone { .. } => panic!("introuvable dans {}", path.display()),
@@ -478,7 +569,7 @@ fn retouching_a_scan_keeps_its_size_turn_and_annotations() {
         std::fs::write(&path, pages::rotate(&scan, &[0], turn).unwrap()).unwrap();
         let (before, data) = render(&path, 0, 400);
         let note = data.geom.rect_to_pdf(Rect { x0: 0.6, y0: 0.6, x1: 0.8, y1: 0.7 });
-        let edit = Edit::Add(Annotation { shape: Shape::Rectangle { rect: note, width: 4.0 }, color: [1.0, 0.0, 0.0] });
+        let edit = Edit::Add(Annotation { shape: Shape::Rectangle { rect: note, width: 4.0 }, color: [1.0, 0.0, 0.0], style: Style::default() });
         std::fs::write(&path, annot::apply(&path, &[(0, edit)]).unwrap()).unwrap();
 
         let retouch = |ops: &[Op]| {
@@ -546,7 +637,7 @@ fn page_numbers_are_upright_and_in_the_chosen_corner() {
         }
         let (_data, engine) = engine();
         let stamp = Stamp::of(&path).unwrap();
-        engine.find(path.clone(), stamp, "Pièce 7 / 9".into(), 0, 1);
+        engine.find(path.clone(), stamp, "Pièce 7 / 9".into(), Rules::default(), 0, 1);
         let [r] = wait(&engine, |e| match e {
             Event::Found { rects, .. } => Some(rects),
             Event::FindDone { .. } => panic!("numéro introuvable à {turn}"),

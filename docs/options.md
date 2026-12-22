@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **71 faites, 20 en partie, 42 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **81 faites, 21 en partie, 31 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -103,12 +103,12 @@ pour les options absentes de l'édition SE.
 | Aller à une page par son numéro | ✅ |  |
 | Document précédent et suivant du bureau | ✅ |  |
 | Adapter à la hauteur ou à la section visible | 🟡 | À la hauteur |
-| Une page, double page, continue | ⬜ | Liasse affiche les pages en continu |
-| Respecter la casse, mot entier | ⬜ |  |
-| Zoom par défaut au choix | ⬜ |  |
+| Une page, double page, continue | ✅ |  |
+| Respecter la casse, mot entier | ✅ |  |
+| Zoom par défaut au choix | ✅ | Dans les options du bureau |
 | Plusieurs fenêtres, écran partagé | 🟡 | Une fenêtre par document ; pas encore l'écran partagé |
 | Vues précédente et suivante, rotation de l'affichage seul | ⬜ |  |
-| Signets, liens, porte-documents PDF | ⬜ |  |
+| Signets, liens, porte-documents PDF | 🟡 | Signets et liens vers une page ou le web ; pas les porte-documents |
 
 ## Annotations
 
@@ -117,12 +117,12 @@ pour les options absentes de l'édition SE.
 | Note, texte, surlignage, main levée, trait, flèche simple, cadre | ✅ |  |
 | Couleur et épaisseur au choix | ✅ |  |
 | Sélectionner, déplacer, effacer | ✅ |  |
-| Tampons | 🟡 | Texte libre ; pas d'image, de tampon dynamique ni de bibliothèque |
-| Flèche double, extrémités, pointillés, opacité | ⬜ |  |
-| Police, style et alignement du texte | ⬜ |  |
-| Redimensionner, modifier le texte ou la couleur après coup | ⬜ |  |
-| Tout sélectionner, copier, coller une annotation | ⬜ |  |
-| Masquer ou afficher les annotations, réduire les notes | ⬜ |  |
+| Tampons | ✅ | Texte, date du jour ou image ; les vôtres restent dans la liste |
+| Flèche double, extrémités, pointillés, opacité | ✅ |  |
+| Police, style et alignement du texte | ✅ |  |
+| Redimensionner, modifier le texte ou la couleur après coup | ✅ | Poignées aux coins, double-clic pour modifier |
+| Tout sélectionner, copier, coller une annotation | 🟡 | Copier et coller, une annotation à la fois |
+| Masquer ou afficher les annotations, réduire les notes | 🟡 | Tout masquer ; pas de réduction note par note |
 | Volet des commentaires : réponses, états, tri | ⬜ |  |
 | Annoter une image sans la convertir | ⬜ |  |
 
@@ -134,9 +134,9 @@ pour les options absentes de l'édition SE.
 | Nom, titre, auteur, sujet, mots-clés, annotations | ✅ |  |
 | Expression exacte | ✅ |  |
 | Contenu de tous les documents ayant du texte | ✅ | Absent de l'édition SE installée |
-| Résultats | 🟡 | Vignette, nom, dossier, extrait ; pas de tri ni de colonnes |
-| Choix des propriétés à chercher | ⬜ |  |
-| Correspondance approchée | ⬜ |  |
+| Résultats | ✅ | Vignette, nom, dossier, extrait ; cinq façons de les ranger |
+| Choix des propriétés à chercher | ✅ |  |
+| Correspondance approchée | ✅ | Une faute dans un mot court, deux dans un mot long |
 | Index planifié | ⬜ | Édition Professional ; celui de Liasse se met à jour seul |
 
 ## Numérisation

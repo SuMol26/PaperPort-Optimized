@@ -8,7 +8,7 @@ use liasse_devices::Word;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::library::{Item, Stamp, name_of};
-use crate::words;
+use crate::{naming, words};
 
 /// Ce qu'on retient d'un document.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,13 +41,36 @@ pub struct Hit {
     pub snippet: String,
 }
 
+/// Ce qui est cherché dans un document : colonne de l'index, et son nom à l'écran.
+pub const FIELDS: [(&str, &str); 7] = [
+    ("name", "Nom"),
+    ("body", "Contenu"),
+    ("title", "Titre"),
+    ("author", "Auteur"),
+    ("subject", "Sujet"),
+    ("keywords", "Mots-clés"),
+    ("notes", "Notes"),
+];
+
+/// Façon de chercher. Par défaut : tous les mots, dans n'importe quel ordre, à partir de
+/// leur début, partout dans le document.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Matching {
-    /// Tous les mots, dans n'importe quel ordre, à partir de leur début.
-    #[default]
-    Words,
-    /// La phrase telle quelle.
-    Phrase,
+pub struct Rules {
+    /// Les mots à la suite, tels quels.
+    pub phrase: bool,
+    pub whole: bool,
+    pub case: bool,
+    /// Accepter une faute de frappe ou de lecture. Sans effet sur une phrase.
+    pub near: bool,
+    /// Un bit par ligne de `FIELDS`. Aucun : tous.
+    pub fields: u8,
+}
+
+impl Rules {
+    fn columns(self) -> Vec<&'static str> {
+        let chosen = |i: usize| self.fields == 0 || self.fields & (1 << i) != 0;
+        FIELDS.iter().enumerate().filter(|(i, _)| chosen(*i)).map(|(_, f)| f.0).collect()
+    }
 }
 
 pub struct Index {
@@ -70,7 +93,8 @@ impl Index {
              CREATE TABLE IF NOT EXISTS unread(
                 item INTEGER NOT NULL, page INTEGER NOT NULL, PRIMARY KEY(item, page)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS words(
-                item INTEGER NOT NULL, page INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(item, page));",
+                item INTEGER NOT NULL, page INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(item, page));
+             CREATE VIRTUAL TABLE temp.vocabulary USING fts5vocab(main, fts, row);",
         )?;
         // Un index d'avant la lecture des scans ne sait pas quelles pages sont à lire : tout relire.
         if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < 1 {
@@ -200,15 +224,17 @@ impl Index {
     }
 
     /// Cherche dans les dossiers donnés et leurs sous-dossiers ; les plus pertinents d'abord.
-    pub fn search(&self, query: &str, scope: &[PathBuf], matching: Matching, limit: usize) -> Result<Vec<Hit>> {
-        let expression = fts_expression(query, matching);
+    pub fn search(&self, query: &str, scope: &[PathBuf], rules: Rules, limit: usize) -> Result<Vec<Hit>> {
+        let expression = self.expression(query, rules)?;
         if expression.is_empty() || scope.is_empty() {
             return Ok(Vec::new());
         }
         let filter = vec!["substr(item.path,1,length(?))=?"; scope.len()].join(" OR ");
+        // L'index ignore les majuscules : elles se vérifient sur le texte lui-même.
+        let texts = if rules.case { rules.columns().join(" || char(10) || ") } else { "''".into() };
         let sql = format!(
             "SELECT item.path, item.pages, snippet(fts, -1, char(1), char(2), '…', 16),
-                    item.mtime, item.size
+                    item.mtime, item.size, {texts}
              FROM fts JOIN item ON item.id=fts.rowid
              WHERE fts MATCH ? AND ({filter})
              ORDER BY bm25(fts, 10, 8, 4, 4, 6, 3, 1) LIMIT ?"
@@ -219,20 +245,75 @@ impl Index {
             values.push(prefix.clone().into());
             values.push(prefix.into());
         }
-        values.push((limit as i64).into());
-        let hits = self
-            .db
-            .prepare_cached(&sql)?
-            .query_map(rusqlite::params_from_iter(values), |r| {
-                Ok(Hit {
-                    path: PathBuf::from(r.get::<_, String>(0)?),
-                    pages: r.get(1)?,
-                    snippet: r.get(2)?,
-                    stamp: Stamp { mtime: r.get(3)?, size: r.get::<_, i64>(4)? as u64 },
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(hits)
+        values.push(if rules.case { -1 } else { limit as i64 }.into());
+        let mut found = self.db.prepare_cached(&sql)?;
+        let found = found.query_map(rusqlite::params_from_iter(values), |r| {
+            let hit = Hit {
+                path: PathBuf::from(r.get::<_, String>(0)?),
+                pages: r.get(1)?,
+                snippet: r.get(2)?,
+                stamp: Stamp { mtime: r.get(3)?, size: r.get::<_, i64>(4)? as u64 },
+            };
+            Ok((!rules.case || same_case(&r.get::<_, String>(5)?, query, rules)).then_some(hit))
+        })?;
+        Ok(found.filter_map(Result::transpose).take(limit).collect::<Result<_, _>>()?)
+    }
+
+    /// Traduit la saisie en expression FTS5. Aucun caractère saisi n'est interprété comme
+    /// opérateur.
+    fn expression(&self, query: &str, rules: Rules) -> Result<String> {
+        let words: Vec<&str> = split(query).collect();
+        if words.is_empty() {
+            return Ok(String::new());
+        }
+        let expression = if rules.phrase {
+            format!("\"{}\"", words.join(" "))
+        } else {
+            let star = if rules.whole { "" } else { "*" };
+            let mut all = Vec::new();
+            for word in words {
+                let mut either = vec![format!("\"{word}\"{star}")];
+                if rules.near && !rules.case {
+                    either.extend(self.neighbours(word)?.into_iter().map(|w| format!("\"{w}\"")));
+                }
+                all.push(format!("({})", either.join(" OR ")));
+            }
+            all.join(" AND ")
+        };
+        Ok(format!("{{{}}} : ({expression})", rules.columns().join(" ")))
+    }
+
+    /// Mots de l'index à une faute de celui-ci, ou à deux s'il est long.
+    fn neighbours(&self, word: &str) -> Result<Vec<String>> {
+        let word: Vec<char> = naming::fold(word).chars().collect();
+        let limit = match word.len() {
+            // Un autre montant n'est pas une faute de frappe.
+            _ if word.iter().all(char::is_ascii_digit) => 0,
+            0..=3 => 0,
+            4..=7 => 1,
+            _ => 2,
+        };
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut terms = self.db.prepare_cached("SELECT term, doc FROM temp.vocabulary")?;
+        let mut rows = terms.query([])?;
+        let mut near = Vec::new();
+        while let Some(row) = rows.next()? {
+            let term = row.get_ref(0)?.as_str()?;
+            // Le nombre d'octets suffit à écarter presque tout, sans rien calculer.
+            if term.len() + limit < word.len() || term.len() > 4 * (word.len() + limit) {
+                continue;
+            }
+            let letters: Vec<char> = term.chars().collect();
+            let distance = if letters.len() > word.len() + limit { continue } else { distance(&word, &letters) };
+            if (1..=limit).contains(&distance) {
+                near.push((distance, -row.get::<_, i64>(1)?, term.to_owned()));
+            }
+        }
+        near.sort();
+        near.truncate(40);
+        Ok(near.into_iter().map(|(.., term)| term).collect())
     }
 }
 
@@ -258,18 +339,36 @@ fn folder_prefix(folder: &Path) -> String {
     prefix
 }
 
-/// Traduit la saisie en expression FTS5. Aucun caractère saisi n'est interprété comme opérateur.
-fn fts_expression(query: &str, matching: Matching) -> String {
-    let words: Vec<String> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_owned)
-        .collect();
-    match matching {
-        Matching::Words => words.iter().map(|w| format!("\"{w}\"*")).collect::<Vec<_>>().join(" "),
-        Matching::Phrase if words.is_empty() => String::new(),
-        Matching::Phrase => format!("\"{}\"", words.join(" ")),
+fn split(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
+}
+
+/// Les mots cherchés sont là avec les mêmes majuscules. Les accents ne comptent pas.
+fn same_case(text: &str, query: &str, rules: Rules) -> bool {
+    let (text, query) = (naming::unaccented(text), naming::unaccented(query));
+    let (text, query): (Vec<&str>, Vec<&str>) = (split(&text).collect(), split(&query).collect());
+    if rules.phrase {
+        return text.windows(query.len()).any(|w| w == query);
     }
+    query.iter().all(|q| text.iter().any(|t| if rules.whole { t == q } else { t.starts_with(q) }))
+}
+
+/// Lettres à ajouter, retirer, changer ou échanger avec leur voisine.
+fn distance(a: &[char], b: &[char]) -> usize {
+    let mut before = Vec::new();
+    let mut last: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut row = vec![i];
+        for j in 1..=b.len() {
+            let mut best = (last[j - 1] + usize::from(a[i - 1] != b[j - 1])).min(last[j] + 1).min(row[j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(before[j - 2] + 1);
+            }
+            row.push(best);
+        }
+        before = std::mem::replace(&mut last, row);
+    }
+    last[b.len()]
 }
 
 #[cfg(test)]
@@ -299,6 +398,7 @@ mod tests {
         let b = root.join("ab").join("autre.pdf");
         index.put(&a, Stamp::default(), &record("Reçu de la taxe d'habitation été 2026")).unwrap();
         index.put(&b, Stamp::default(), &record("Recu de caisse")).unwrap();
+        let phrase = Rules { phrase: true, ..Default::default() };
         let find = |q: &str, scope: &Path, m| {
             index
                 .search(q, &[scope.to_path_buf()], m, 10)
@@ -307,12 +407,43 @@ mod tests {
                 .map(|h| h.path)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(find("recu habit", &root, Matching::Words), std::slice::from_ref(&a));
-        assert_eq!(find("REÇU", &root, Matching::Words).len(), 2);
+        assert_eq!(find("recu habit", &root, Rules::default()), std::slice::from_ref(&a));
+        assert_eq!(find("REÇU", &root, Rules::default()).len(), 2);
         // « ab » n'est pas dans « a ».
-        assert_eq!(find("recu", &root.join("a"), Matching::Words), std::slice::from_ref(&a));
-        assert_eq!(find("taxe d'habitation", &root, Matching::Phrase), [a]);
-        assert!(find("habitation taxe", &root, Matching::Phrase).is_empty());
+        assert_eq!(find("recu", &root.join("a"), Rules::default()), std::slice::from_ref(&a));
+        assert_eq!(find("taxe d'habitation", &root, phrase), [a]);
+        assert!(find("habitation taxe", &root, phrase).is_empty());
+    }
+
+    #[test]
+    fn case_whole_words_neighbours_and_fields() {
+        let (_dir, mut index, root) = setup();
+        let texts = [("Orange.pdf", "Votre Électricité de mars, 120 euros"), ("fruit.pdf", "une orange et une électricienne, 130")];
+        for (name, body) in texts {
+            let record = Record { author: "Mairie".into(), ..record(body) };
+            index.put(&root.join(name), Stamp::default(), &record).unwrap();
+        }
+        let find = |q: &str, rules| {
+            let hits = index.search(q, std::slice::from_ref(&root), rules, 10).unwrap();
+            let mut names: Vec<_> = hits.iter().map(|h| name_of(&h.path)).collect();
+            names.sort();
+            names.join(" ")
+        };
+        let all = Rules::default();
+        assert_eq!(find("electric", all), "Orange.pdf fruit.pdf");
+        assert_eq!(find("electric", Rules { whole: true, ..all }), "");
+        assert_eq!(find("Electric", Rules { case: true, ..all }), "Orange.pdf");
+        assert_eq!(find("de mars", Rules { case: true, phrase: true, ..all }), "Orange.pdf");
+        assert_eq!(find("De mars", Rules { case: true, phrase: true, ..all }), "");
+        assert_eq!(find("orange", Rules { fields: 1, ..all }), "Orange.pdf");
+        assert_eq!(find("mairie", Rules { fields: 0b11, ..all }), "");
+        assert_eq!(find("mairie", Rules { fields: 0b1000, ..all }), "Orange.pdf fruit.pdf");
+        // Lettre oubliée, lettres échangées ; un nombre reste exact.
+        let near = Rules { near: true, ..all };
+        assert_eq!(find("eletricite", all), "");
+        assert_eq!(find("eletricite", near), "Orange.pdf");
+        assert_eq!(find("ornage", near), "Orange.pdf fruit.pdf");
+        assert_eq!(find("1201", near), "");
     }
 
     #[test]
@@ -330,7 +461,7 @@ mod tests {
         assert!(index.unread().unwrap().is_empty());
         assert_eq!(index.words(&path, stamp, 1).unwrap(), words);
         for q in ["electricite", "une"] {
-            assert_eq!(index.search(q, std::slice::from_ref(&root), Matching::Words, 10).unwrap().len(), 1, "{q}");
+            assert_eq!(index.search(q, std::slice::from_ref(&root), Rules::default(), 10).unwrap().len(), 1, "{q}");
         }
         index.sync(&root, &[], true).unwrap();
         index.put(&path, stamp, &record("")).unwrap();
@@ -342,8 +473,8 @@ mod tests {
         let (_dir, mut index, root) = setup();
         index.put(&root.join("x.pdf"), Stamp::default(), &record("a NOT b")).unwrap();
         for q in ["\"", "NOT", "a* OR (", "body:x", "--", "'"] {
-            index.search(q, std::slice::from_ref(&root), Matching::Words, 10).unwrap();
-            index.search(q, std::slice::from_ref(&root), Matching::Phrase, 10).unwrap();
+            index.search(q, std::slice::from_ref(&root), Rules::default(), 10).unwrap();
+            index.search(q, std::slice::from_ref(&root), Rules { phrase: true, ..Default::default() }, 10).unwrap();
         }
     }
 

@@ -2,12 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
+use liasse_core::annot::Style;
 use liasse_core::library;
 use liasse_core::pages::Info;
 use liasse_devices::ScanSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::command::Command;
+use crate::viewer::Zoom;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeChoice {
@@ -31,6 +33,15 @@ pub enum SortBy {
     Date,
     Size,
     Kind,
+}
+
+/// Façon de poser les pages d'un document ouvert.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageLayout {
+    #[default]
+    Continuous,
+    Single,
+    Double,
 }
 
 /// Volet à gauche du bureau.
@@ -162,6 +173,9 @@ pub struct Settings {
     pub thumb_size: f32,
     pub pane: Pane,
     pub document_window: WindowSize,
+    pub page_layout: PageLayout,
+    /// Zoom d'un document qui s'ouvre.
+    pub first_zoom: Zoom,
     pub scanner: Option<ChosenScanner>,
     pub scan: ScanSettings,
     pub finish: Finish,
@@ -191,6 +205,11 @@ pub struct Settings {
     pub line_width: f32,
     pub text_size: f32,
     pub stamp: String,
+    pub stamp_date: bool,
+    /// Image du tampon choisi. Sans elle, c'est son texte.
+    pub stamp_picture: Option<PathBuf>,
+    pub stamp_pictures: Vec<PathBuf>,
+    pub annotation_style: Style,
 }
 
 /// Accès rapide de PaperPort, dans le même ordre.
@@ -208,6 +227,8 @@ impl Default for Settings {
             thumb_size: 168.0,
             pane: Pane::Folders,
             document_window: WindowSize { size: [1000.0, 780.0], maximized: false },
+            page_layout: PageLayout::Continuous,
+            first_zoom: Zoom::Width,
             scanner: None,
             scan: ScanSettings::default(),
             finish: Finish::default(),
@@ -227,6 +248,10 @@ impl Default for Settings {
             line_width: 2.0,
             text_size: 12.0,
             stamp: "PAYÉ".into(),
+            stamp_date: false,
+            stamp_picture: None,
+            stamp_pictures: Vec::new(),
+            annotation_style: Style::default(),
         }
     }
 }

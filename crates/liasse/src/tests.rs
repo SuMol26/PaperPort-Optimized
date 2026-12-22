@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use egui::{Context, Event, Key, Modifiers, Pos2, RawInput, Rect, vec2};
+use egui::{Context, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, RawInput, Rect, TouchPhase, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use liasse_core::annot::{Annotation, Edit, Shape};
@@ -12,7 +12,7 @@ use liasse_paint::{Painter, Target, Textures};
 use lopdf::{Document, Object, Stream, dictionary};
 
 use crate::app::App;
-use crate::settings::{Root, Settings};
+use crate::settings::{PageLayout, Root, Settings};
 use crate::viewer::{Tool, Viewer};
 
 fn sample(path: &Path, texts: &[&str]) {
@@ -171,6 +171,35 @@ fn searching_keeps_the_focus_and_finds_text_without_accents() {
 }
 
 #[test]
+fn pages_are_read_one_by_one_or_two_by_two() {
+    let mut s = Session::start();
+    s.open("alpha");
+    s.click("Affichage");
+    let turn = |s: &mut Session, key| {
+        s.ui.key_press(key);
+        s.ui.run_steps(4);
+        s.viewer().unwrap().current
+    };
+    s.click("Disposition");
+    s.ui.get_by_label_contains("Deux pages").click();
+    s.ui.run_steps(3);
+    assert_eq!(s.app().settings.page_layout, PageLayout::Double);
+    assert_eq!([turn(&mut s, Key::PageDown), turn(&mut s, Key::PageDown), turn(&mut s, Key::PageUp)], [2, 2, 0]);
+    s.click("Disposition");
+    s.ui.get_by_label_contains("Une page").click();
+    s.ui.run_steps(3);
+    s.click("Fenêtre");
+    assert_eq!([turn(&mut s, Key::PageDown), turn(&mut s, Key::PageDown), turn(&mut s, Key::PageUp)], [1, 2, 1]);
+    // La page tient dans la fenêtre : un cran de molette suffit, et ne tourne qu'une page.
+    s.ui.hover_at(pos2(600.0, 500.0));
+    s.ui.run_steps(30);
+    let delta = vec2(0.0, -120.0);
+    s.ui.event(Event::MouseWheel { unit: MouseWheelUnit::Point, delta, phase: TouchPhase::Move, source: MouseWheelSource::Wheel, modifiers: Modifiers::NONE });
+    s.ui.run_steps(12);
+    assert_eq!(s.viewer().unwrap().current, 2);
+}
+
+#[test]
 fn dropping_a_document_on_another_stacks_them_and_undo_splits_them() {
     let mut s = Session::start();
     let (a, b) = (s.ui.get_by_label("alpha").rect().center(), s.ui.get_by_label("beta").rect().center());
@@ -297,7 +326,7 @@ fn the_next_document_opens_without_going_back_to_the_desktop() {
 fn closing_a_document_keeps_the_desktop_and_writes_the_last_annotation() {
     let mut s = Session::start();
     s.open("alpha");
-    let note = Annotation { shape: Shape::Note { at: [0.5, 0.5], text: "relire".into() }, color: [1.0, 0.8, 0.2] };
+    let note = Annotation { shape: Shape::Note { at: [0.5, 0.5], text: "relire".into() }, color: [1.0, 0.8, 0.2], style: Default::default() };
     s.app_mut().windows[0].viewer.as_mut().unwrap().edits.push((0, Edit::Add(note)));
     s.close();
     s.idle();
@@ -652,4 +681,37 @@ fn a_damaged_document_is_repaired() {
     s.click("Réparer un PDF");
     s.idle();
     assert_eq!(std::fs::read(&broken).unwrap(), repaired);
+}
+
+#[test]
+fn an_annotation_is_changed_copied_and_hidden() {
+    let mut s = Session::start();
+    s.open("alpha");
+    let alpha = s.docs.join("alpha.pdf");
+    let place = liasse_core::geom::Rect { x0: 40.0, y0: 100.0, x1: 160.0, y1: 160.0 };
+    let shape = Shape::TextBox { rect: place, text: "à payer".into(), size: 12.0 };
+    let note = Annotation { shape, color: [1.0, 0.0, 0.0], style: Default::default() };
+    let window = s.app_mut().windows.last_mut().unwrap();
+    window.viewer.as_mut().unwrap().edits.push((0, Edit::Add(note)));
+    s.until("l'annotation écrite", |s| liasse_core::annot::read(&s.docs.join("alpha.pdf"), 0, 0).is_ok());
+    s.idle();
+    let window = s.app_mut().windows.last_mut().unwrap();
+    window.viewer.as_mut().unwrap().selected_annotation = Some((0, 0));
+    s.click("Annotation");
+    s.click("Modifier");
+    s.ui.get_by_label("Texte de l'annotation").focus();
+    s.ui.get_by_label("Texte de l'annotation").type_text(" vite");
+    s.ui.run_steps(3);
+    s.click("Enregistrer");
+    let text = |n: usize| liasse_core::annot::read(&alpha, 0, n).ok().and_then(|mut a| a.text_mut().cloned());
+    s.until("le texte changé", |_| text(0).is_some_and(|t| t.contains("vite")));
+    s.idle();
+    let window = s.app_mut().windows.last_mut().unwrap();
+    window.viewer.as_mut().unwrap().selected_annotation = Some((0, 0));
+    s.ui.run_steps(2);
+    s.click("Copier");
+    s.click("Coller");
+    s.until("la copie", |_| text(1).is_some());
+    s.click("Masquer");
+    assert!(s.viewer().unwrap().hide_notes);
 }
