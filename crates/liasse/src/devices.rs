@@ -29,7 +29,8 @@ pub enum News {
     /// Page numérisée, déjà en PDF, et son aperçu.
     Page { pdf: Vec<u8>, preview: RgbaImage, blank: bool },
     /// Nom et dossier tirés du texte de la première page.
-    Named { name: String, folder: Option<PathBuf> },
+    /// Toujours envoyé, même si rien n'a été reconnu.
+    Named { name: Option<String>, folder: Option<PathBuf> },
     /// Bouton du scanner relié à Liasse.
     Linked(Result<(), String>),
     Scanned(Result<(), String>),
@@ -79,7 +80,12 @@ pub struct Capture {
     leaving: bool,
     /// Nom donné d'office : remplacé par celui que propose le texte, sauf si la personne l'a changé.
     automatic: String,
+    /// Nom tiré du texte.
+    proposed: Option<String>,
+    /// Dossier reconnu au contenu.
     suggested: Option<PathBuf>,
+    /// Le texte de la première page est attendu.
+    reading: bool,
     finish: Finish,
     /// Notes du dossier, à donner au document.
     notes: Option<Info>,
@@ -102,7 +108,9 @@ impl Capture {
             cancel: Arc::default(),
             automatic: name.clone(),
             name,
+            proposed: None,
             suggested: None,
+            reading: false,
             finish,
             folder,
             by_name: settings.scan_by_name,
@@ -119,8 +127,17 @@ impl Capture {
         }
     }
 
-    /// Dossier tiré du nom. Un nom donné d'office ne dit rien du document.
+    /// La personne a choisi le nom elle-même.
+    fn renamed(&self) -> bool {
+        self.name != self.automatic && self.proposed.as_ref() != Some(&self.name)
+    }
+
+    /// Dossier reconnu au contenu, sinon tiré du nom. Le nom choisi par la personne décide seul.
     fn filed(&self) -> Option<PathBuf> {
+        if let Some(folder) = self.suggested.as_ref().filter(|_| !self.renamed()) {
+            return Some(folder.clone()).filter(|f| *f != self.folder);
+        }
+        // Un nom donné d'office ne dit rien du document.
         let named = self.name != self.automatic;
         named.then(|| naming::filing(&self.name, &self.folder, &self.folders, &self.neighbours)).flatten()
     }
@@ -226,13 +243,11 @@ fn finished(page: ScannedPage, finish: Finish) -> Result<(Vec<u8>, RgbImage, boo
 /// Cherche un nom et un dossier dans le texte de la première page.
 fn suggest(engine: Arc<Engine>, post: Post, roots: Vec<PathBuf>, image: RgbImage) {
     std::thread::spawn(move || {
-        let Ok(words) = liasse_devices::read_image(image) else { return };
+        let words = liasse_devices::read_image(image).unwrap_or_default();
         let today = chrono::Local::now().date_naive();
         let today = naming::Day { year: today.year(), month: today.month(), day: today.day() };
-        let found = naming::read(&liasse_core::words::text(&words, None), today);
-        if let Some(name) = found.name() {
-            post.device(News::Named { name, folder: engine.folder_for(&found, &roots) });
-        }
+        let (found, folder) = engine.recognise(&liasse_core::words::text(&words, None), &roots, today);
+        post.device(News::Named { name: found.name(), folder });
     });
 }
 
@@ -315,7 +330,8 @@ impl App {
         let (own_dialog, owner) = (vendor || self.settings.scan_dialog, self.handle);
         let finish = self.settings.finish;
         let (engine, roots) = (self.engine.clone(), self.settings.root_paths());
-        let nameless = AtomicBool::new(self.settings.scan_name.from_content && capture.pages.is_empty());
+        capture.reading = self.settings.scan_name.from_content && capture.pages.is_empty();
+        let nameless = AtomicBool::new(capture.reading);
         std::thread::spawn(move || {
             let page = |page: ScannedPage| -> Result<()> {
                 let (pdf, image, blank) = finished(page, finish)?;
@@ -364,10 +380,18 @@ impl App {
             }
             News::Named { name, folder } => {
                 let Some(capture) = &mut self.capture else { return };
-                if capture.name == capture.automatic && !capture.saving {
-                    capture.name = name;
+                capture.reading = false;
+                if capture.saving {
+                    return;
                 }
-                capture.suggested = folder.filter(|f| *f != capture.folder);
+                if let Some(name) = name.filter(|_| capture.name == capture.automatic) {
+                    capture.name.clone_from(&name);
+                    capture.proposed = Some(name);
+                }
+                capture.suggested = folder;
+                if !capture.running && !self.settings.scan_assistant && capture.error.is_none() {
+                    self.save_capture();
+                }
             }
             News::Page { pdf, preview, blank } => {
                 let Some(capture) = &mut self.capture else { return };
@@ -391,7 +415,10 @@ impl App {
                     // Arrêté, ou fenêtre du fabricant refermée.
                     self.end_capture();
                 } else if !self.settings.scan_assistant && !error {
-                    self.save_capture();
+                    // Le nom et le dossier viennent du texte : l'attendre, sauf si tout est blanc.
+                    if !capture.reading || capture.pages.iter().all(|sheet| sheet.blank) {
+                        self.save_capture();
+                    }
                 }
             }
             News::Linked(Ok(())) => self.toast("Le bouton du scanner ouvrira Liasse.", false),
@@ -602,11 +629,12 @@ impl App {
         let new = if target.exists() { "" } else { " (nouveau)" };
         ui.label(RichText::new(format!("Dans le dossier « {} »{new}", name_of(&target))).color(p.muted));
         if let Some(filed) = capture.filed() {
-            ui.checkbox(&mut capture.by_name, format!("Ranger dans « {} » d'après le nom", name_of(&filed)));
+            let reason = if capture.suggested.as_ref() == Some(&filed) && !capture.renamed() { "contenu" } else { "nom" };
+            ui.checkbox(&mut capture.by_name, format!("Ranger dans « {} » d'après le {reason}", name_of(&filed)));
         }
         let mut elsewhere = false;
         ui.horizontal_wrapped(|ui| {
-            if let Some(folder) = capture.suggested.clone().filter(|folder| *folder != target) {
+            if let Some(folder) = capture.suggested.clone().filter(|folder| *folder != target && *folder != capture.folder) {
                 let text = RichText::new(format!("Ranger plutôt dans « {} »", name_of(&folder))).strong();
                 if ui.add(egui::Button::new(text).fill(p.accent_soft)).on_hover_text(folder.display().to_string()).clicked() {
                     (capture.folder, capture.suggested, capture.by_name) = (folder, None, false);
@@ -818,15 +846,15 @@ fn finish_settings(ui: &mut Ui, settings: &mut Settings) {
     ] {
         ui.checkbox(value, name);
     }
-    ui.checkbox(&mut settings.scan_by_name, "Ranger dans un dossier d'après le nom")
-        .on_hover_text("« Adanev 12 25 » ira dans le dossier « Adanev », créé s'il n'existe pas.");
+    ui.checkbox(&mut settings.scan_by_name, "Ranger tout seul dans le bon dossier")
+        .on_hover_text("D'après le nom ou le contenu. « Adanev 12 25 » ira dans le dossier « Adanev », créé s'il n'existe pas.");
     ui.add_space(6.0);
     let name = &mut settings.scan_name;
     let label = ui.label("Nom automatique");
     ui.add(egui::TextEdit::singleline(&mut name.before).desired_width(f32::INFINITY)).labelled_by(label.id);
     ui.checkbox(&mut name.date, "Ajouter la date");
     ui.checkbox(&mut name.time, "Ajouter l'heure");
-    ui.checkbox(&mut name.from_content, "Proposer un nom d'après le texte");
+    ui.checkbox(&mut name.from_content, "Reconnaître le document d'après son texte");
     ui.weak(format!("Exemple : {}", name.now()));
 }
 

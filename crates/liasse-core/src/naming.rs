@@ -28,6 +28,8 @@ pub struct Found {
     pub kind: Option<&'static str>,
     pub sender: Option<String>,
     pub date: Option<Day>,
+    /// Mot que la personne donne déjà aux documents de ce genre.
+    pub habit: Option<String>,
 }
 
 /// Mots cherchés sans accents, et nom donné au document. Les plus précis d'abord.
@@ -141,7 +143,7 @@ pub fn read(text: &str, today: Day) -> Found {
         Some((at, (*name).to_owned()))
     });
     let sender = known.min_by_key(|(at, _)| *at).map(|(_, name)| name).or_else(|| company(text));
-    Found { kind, sender, date: date(&folded, today) }
+    Found { kind, sender, date: date(&folded, today), habit: None }
 }
 
 /// Entreprise inconnue : une ligne du haut de la page qui porte sa forme juridique.
@@ -228,7 +230,12 @@ pub fn due(text: &str) -> Option<Day> {
 impl Found {
     /// « Facture EDF, mars 2026 ». Rien si la nature et l'expéditeur sont inconnus.
     pub fn name(&self) -> Option<String> {
+        let said = |word: &str| {
+            let known = [self.kind, self.sender.as_deref()];
+            known.into_iter().flatten().flat_map(subjects).any(|w| same(w, word))
+        };
         let mut name = match (self.kind, &self.sender) {
+            _ if let Some(habit) = self.habit.as_ref().filter(|w| !said(w)) => titled(habit),
             // L'administration va de soi.
             (Some(kind @ ("Avis d'impôt" | "Taxe foncière" | "Taxe d'habitation")), _) => kind.to_owned(),
             (Some(kind), Some(sender)) => format!("{kind} {sender}"),
@@ -256,8 +263,36 @@ impl Found {
             let last = kind.rsplit([' ', '\'']).next().unwrap_or(kind);
             named(kind).or_else(|| named(kind.split(' ').next().unwrap_or(kind))).or_else(|| named(last))
         });
-        self.sender.as_deref().and_then(named).or(kind).cloned()
+        self.habit.as_deref().and_then(named).or_else(|| self.sender.as_deref().and_then(named)).or(kind).cloned()
     }
+}
+
+/// Mot commun aux noms de la plupart de ces documents.
+pub fn habit(names: &[String]) -> Option<String> {
+    let first = names.iter().flat_map(|name| subjects(name)).map(|word| {
+        let shared = names.iter().filter(|name| subjects(name).iter().any(|w| same(w, word))).count();
+        (shared, word)
+    });
+    // À égalité, le premier mot du document le plus proche.
+    let (shared, word) = first.reduce(|best, next| if next.0 > best.0 { next } else { best })?;
+    most(shared, names.len()).then(|| word.to_owned())
+}
+
+/// Assez nombreux pour décider à leur place à tous.
+pub fn most(count: usize, all: usize) -> bool {
+    count * 5 >= all * 3
+}
+
+/// Dossier dont le nom est écrit en haut de la page.
+pub fn mentioned(text: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    let top = fold(&text.lines().take(15).collect::<Vec<_>>().join("\n"));
+    let long = folders.iter().filter(|f| library::name_of(f).chars().count() >= 4);
+    long.filter(|f| whole(&top, &fold(&library::name_of(f))).is_some()).max_by_key(|f| library::name_of(f).len()).cloned()
+}
+
+fn titled(word: &str) -> String {
+    let mut letters = word.chars();
+    letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect()
 }
 
 /// Mots d'un nom qui ne disent rien de son sujet.
@@ -309,8 +344,7 @@ pub fn filing(name: &str, current: &Path, folders: &[PathBuf], neighbours: &[Str
     }
     let shared = |word: &&&str| neighbours.iter().any(|other| subjects(other).iter().any(|w| same(w, word)));
     let word = words.iter().find(shared).or(words.first())?;
-    let mut letters = word.chars();
-    let title: String = letters.next()?.to_uppercase().chain(letters).collect();
+    let title = titled(word);
     library::check_name(&title).ok()?;
     Some(current.join(title))
 }
@@ -383,6 +417,20 @@ mod tests {
         assert_eq!(place("con"), None);
         // Déjà au bon endroit.
         assert_eq!(filing("adanev 02 26", Path::new("/d/Adanev"), &folders, &near), None);
+    }
+
+    #[test]
+    fn the_name_already_used_for_such_documents_is_kept() {
+        let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(habit(&names(&["feuille adanev 12", "adanev 11", "adanev 10"])).as_deref(), Some("adanev"));
+        assert_eq!(habit(&names(&["maison", "voiture", "chat"])), None);
+        let found = |text: &str, habit: &str| Found { habit: Some(habit.into()), ..read(text, TODAY) };
+        assert_eq!(found("Feuille de route\nle 01/12/2026", "adanev").name().as_deref(), Some("Adanev, décembre 2026"));
+        assert_eq!(found("Facture EDF du 12 mars 2026", "edf").name().as_deref(), Some("Facture EDF, mars 2026"));
+        let folders = ["/d/Adanev", "/d/Factures"].map(PathBuf::from);
+        assert_eq!(found("Facture", "adanev").folder(&folders), Some("/d/Adanev".into()));
+        assert_eq!(mentioned("ADANEV\nFeuille", &folders), Some("/d/Adanev".into()));
+        assert_eq!(mentioned("Bonjour", &folders), None);
     }
 
     #[test]

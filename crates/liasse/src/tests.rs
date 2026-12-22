@@ -529,9 +529,16 @@ fn a_scan_takes_the_name_and_folder_found_in_its_text() {
     std::fs::create_dir(&folder).unwrap();
     let page = |shade| pages::scanned_page(image::GrayImage::from_pixel(83, 117, image::Luma([shade])).into(), 10).unwrap();
     s.app_mut().receive_page(page(0));
-    s.app_mut().device_news(News::Named { name: "Facture EDF, mars 2026".into(), folder: Some(folder.clone()) });
+    s.app_mut().device_news(News::Named { name: Some("Facture EDF, mars 2026".into()), folder: Some(folder.clone()) });
     s.ui.run_steps(3);
-    s.click("Ranger plutôt dans « Maison »");
+    assert!(s.ui.query_by_label("Ranger dans « Maison » d'après le contenu").is_some());
+    // Un nom choisi à la main décide seul, mais le dossier reconnu reste proposé.
+    s.app_mut().name_capture("voiture");
+    s.ui.run_steps(3);
+    assert!(s.ui.query_by_label("Ranger dans « Voiture » d'après le nom").is_some());
+    assert!(s.ui.query_by_label("Ranger plutôt dans « Maison »").is_some());
+    s.app_mut().name_capture("Facture EDF, mars 2026");
+    s.ui.run_steps(3);
     s.click("Terminé : enregistrer");
     s.idle();
     assert!(folder.join("Facture EDF, mars 2026.pdf").exists());

@@ -82,6 +82,12 @@ pub struct Alike {
     pub texts: Vec<Vec<PathBuf>>,
 }
 
+/// Ressemblance à partir de laquelle deux documents sont du même genre : même modèle de
+/// feuille ou de lettre, rempli autrement.
+const SAME_KIND: f64 = 0.5;
+/// Début d'un document, qui suffit à reconnaître son genre.
+const START: usize = 6000;
+
 /// Lettres et chiffres qu'il faut pour comparer deux textes.
 const SAME_TEXT: usize = 200;
 
@@ -274,6 +280,55 @@ impl Index {
         }
         let several = |groups: Vec<Vec<PathBuf>>| groups.into_iter().filter(|g| g.len() > 1).collect();
         Ok(Alike { sizes: several(sizes.into_values().collect()), texts: several(texts.into_values().collect()) })
+    }
+
+    /// Documents du même genre que ce texte, et leur ressemblance de 0 à 1 ; les plus proches
+    /// d'abord. Un mot compte d'autant plus qu'il est rare dans l'ensemble des documents.
+    pub fn same_kind(&self, text: &str, scope: &[PathBuf]) -> Result<Vec<(PathBuf, f64)>> {
+        let mut counts = HashMap::new();
+        let mut terms = self.db.prepare_cached("SELECT term, doc FROM temp.vocabulary")?;
+        let mut rows = terms.query([])?;
+        while let Some(row) = rows.next()? {
+            counts.insert(row.get::<_, String>(0)?, row.get::<_, i64>(1)? as f64);
+        }
+        let all = self.len()? as f64;
+        // Un mot jamais vu annonce un autre sujet, ou n'est qu'une faute de lecture : demi-poids.
+        let weigh = |text: &str| -> HashMap<String, f64> {
+            let words = split(text).filter(|w| w.chars().count() >= 4 && w.chars().all(char::is_alphabetic));
+            let weight = |word: &String| counts.get(word).map_or((all + 1.0).ln() / 2.0, |n| ((all + 1.0) / n).ln());
+            words.map(naming::fold).map(|word| (word.clone(), weight(&word))).collect()
+        };
+        let wanted = weigh(text);
+        if wanted.len() < 5 {
+            return Ok(Vec::new());
+        }
+        let mut rare: Vec<_> = wanted.iter().collect();
+        rare.sort_by(|a, b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        // Des mots courants aussi : un modèle rempli souvent n'en a pas de rares.
+        let step = rare.len().div_ceil(40);
+        let query: Vec<_> = rare.iter().step_by(step).map(|(word, _)| format!("\"{word}\"")).collect();
+        let mut near = self.db.prepare_cached(
+            "SELECT item.path, substr(body, 1, ?2) FROM fts JOIN item ON item.id=fts.rowid
+             WHERE fts MATCH ?1 ORDER BY bm25(fts) LIMIT 200",
+        )?;
+        let mut rows = near.query(params![format!("body : ({})", query.join(" OR ")), START as i64])?;
+        let size = |words: &HashMap<String, f64>| words.values().map(|w| w * w).sum::<f64>().sqrt();
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let path = PathBuf::from(row.get::<_, String>(0)?);
+            if !scope.iter().any(|root| path.starts_with(root)) {
+                continue;
+            }
+            let words = weigh(&row.get::<_, String>(1)?);
+            let shared: f64 = words.iter().filter(|(word, _)| wanted.contains_key(*word)).map(|(_, w)| w * w).sum();
+            let near = shared / (size(&words) * size(&wanted)).max(f64::EPSILON);
+            if near >= SAME_KIND {
+                found.push((path, near));
+            }
+        }
+        found.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        found.truncate(20);
+        Ok(found)
     }
 
     pub fn len(&self) -> Result<usize> {
@@ -535,6 +590,36 @@ mod tests {
         // Un document qui change perd son ancienne échéance.
         index.put(&root.join("a.pdf"), stamp(11), &record("payé")).unwrap();
         assert_eq!(index.dues(&scope, day(2027, 1, 1), day(2027, 1, 15)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_form_filled_again_is_recognised_among_other_letters() {
+        let (_dir, mut index, root) = setup();
+        let sheet = |who: &str, month: &str, days: &str| format!(
+            "Adanev feuille de route salarié {who} mois de {month} nombre de kilomètres heure de début heure de fin \
+             signature du salarié signature du responsable total des heures observations véhicule {days}"
+        );
+        let letter = |about: &str| format!("Monsieur Untel, 12 rue des Lilas 26000 Valence. Objet : {about}. Nous restons à votre disposition. Cordialement, service client");
+        for (name, body) in [
+            ("adanev 11 26.pdf", sheet("Untel", "novembre", "lundi Valence mardi Crest")),
+            ("adanev 12 26.pdf", sheet("Untel", "décembre", "jeudi Romans vendredi Livron")),
+            ("banque.pdf", letter("votre demande de financement est acceptée, le contrat de prêt suit")),
+            ("assurance.pdf", letter("résiliation du contrat habitation et remboursement de la cotisation")),
+            ("mutuelle.pdf", letter("remboursement de vos soins, relevé de prestations du mois")),
+        ] {
+            index.put(&root.join(name), Stamp::default(), &record(&body)).unwrap();
+        }
+        let scope = [root.clone()];
+        let names = |text: &str| -> Vec<String> {
+            index.same_kind(text, &scope).unwrap().iter().map(|(path, _)| name_of(path)).collect()
+        };
+        let mut found = names(&sheet("Untel", "janvier", "samedi Montélimar dimanche Die"));
+        found.sort();
+        assert_eq!(found, ["adanev 11 26.pdf", "adanev 12 26.pdf"]);
+        // Même adresse et mêmes politesses, mais un autre sujet.
+        assert!(names(&letter("travaux de la toiture, devis du couvreur et date du chantier")).is_empty());
+        assert!(names("Untel Valence").is_empty());
+        assert!(index.same_kind(&sheet("Untel", "mai", ""), &[root.join("ailleurs")]).unwrap().is_empty());
     }
 
     #[test]
