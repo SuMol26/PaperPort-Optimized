@@ -6,6 +6,15 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 New-Item -ItemType Directory -Force captures, essai/reglages | Out-Null
 $docs = (Resolve-Path essai/documents).Path
 $env:LIASSE_DATA_DIR = (Resolve-Path essai/reglages).Path
+# D'autres documents, pour voir leurs aperçus et leurs icônes.
+'bonjour' | Set-Content "$docs/A lire.txt"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$word = [IO.Compression.ZipFile]::Open("$docs/Bail.docx", 'Create')
+$writer = New-Object IO.StreamWriter ($word.CreateEntry('word/document.xml').Open())
+$line = '<w:p><w:r><w:t>Le loyer est payable le premier jour de chaque mois, charges comprises.</w:t></w:r></w:p>'
+$writer.Write('<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Titre"/></w:pPr><w:r><w:t>Contrat de location</w:t></w:r></w:p>' + ($line * 12) + '</w:body></w:document>')
+$writer.Dispose(); $word.Dispose()
+
 # Un PaperPort comme sur un vrai PC : l'application doit retrouver seule ses dossiers.
 $desktops = 'HKCU:\Software\ScanSoft\PaperPort Desktop Group\Desktops'
 $autre = (New-Item -ItemType Directory -Force "$docs/../classeur").FullName

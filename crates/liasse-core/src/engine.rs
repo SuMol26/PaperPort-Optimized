@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use image::{DynamicImage, RgbImage, RgbaImage};
 use pdfium_render::prelude::*;
@@ -23,7 +23,7 @@ use crate::index::{Hit, Index, Matching, Record};
 use crate::library::{Kind, Stamp, walk};
 use crate::pages::Info;
 use crate::thumbs::{self, ThumbCache};
-use crate::{images, pdfium};
+use crate::{images, library, pdfium, preview};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ThumbKey {
@@ -86,6 +86,8 @@ enum Job {
     Open { path: PathBuf, stamp: Stamp, password: Option<String> },
     Text { path: PathBuf, stamp: Stamp, page: usize, area: Option<Rect> },
     Release { path: PathBuf, done: Sender<()> },
+    /// Première page approchée d'un document de bureautique.
+    Preview { key: ThumbKey, pdf: Vec<u8> },
     Sizes { path: PathBuf, stamp: Stamp, reply: Sender<Result<Vec<[f32; 2]>>> },
     Render { path: PathBuf, stamp: Stamp, page: usize, width: u32, reply: Sender<Result<RgbaImage>> },
 }
@@ -103,6 +105,8 @@ struct Queue {
     pages: Vec<PageKey>,
     /// Vignettes de PDF absentes du cache, à calculer.
     pdf_thumbs: Vec<ThumbKey>,
+    /// Aperçus des autres documents, absents du cache.
+    other_thumbs: Vec<ThumbKey>,
     busy_thumbs: HashSet<ThumbKey>,
     busy_pages: HashSet<PageKey>,
     jobs: VecDeque<Job>,
@@ -185,6 +189,10 @@ impl Engine {
         let (s, cache, index) = (shared.clone(), ThumbCache::open(&thumbs_db)?, Index::open(&index_db)?);
         spawn("pdf", Box::new(move || PdfWorker::new(s, cache, index).run()))?;
 
+        // Un fil à part : l'aperçu d'une vidéo peut prendre plusieurs secondes.
+        let (s, cache) = (shared.clone(), ThumbCache::open(&thumbs_db)?);
+        spawn("aperçus", Box::new(move || preview_worker(&s, &cache)))?;
+
         let (search, queries) = unbounded::<SearchQuery>();
         let (s, index) = (shared.clone(), Index::open(&index_db)?);
         spawn("recherche", Box::new(move || {
@@ -250,13 +258,15 @@ impl Engine {
         let queue = &mut *queue;
         let wanted: HashSet<_> = thumbs.iter().collect();
         let busy = &mut queue.busy_thumbs;
-        queue.pdf_thumbs.retain(|key| {
-            let keep = wanted.contains(key);
-            if !keep {
-                busy.remove(key);
-            }
-            keep
-        });
+        for waiting in [&mut queue.pdf_thumbs, &mut queue.other_thumbs] {
+            waiting.retain(|key| {
+                let keep = wanted.contains(key);
+                if !keep {
+                    busy.remove(key);
+                }
+                keep
+            });
+        }
         let news = thumbs.iter().any(|k| !busy.contains(k))
             || pages.iter().any(|k| !queue.busy_pages.contains(k));
         queue.thumbs = thumbs;
@@ -427,6 +437,9 @@ fn image_worker(shared: &Shared, cache: &ThumbCache) {
                 } else if Kind::of(&key.path) == Kind::Pdf {
                     shared.lock().pdf_thumbs.push(key);
                     shared.wake.notify_all();
+                } else if Kind::of(&key.path) == Kind::Other {
+                    shared.lock().other_thumbs.push(key);
+                    shared.wake.notify_all();
                 } else {
                     let made = guard(|| {
                         let image = images::load(&key.path, key.page as usize)?;
@@ -458,6 +471,44 @@ fn image_worker(shared: &Shared, cache: &ThumbCache) {
             }
         }
     }
+}
+
+/// Documents que Liasse n'ouvre pas : aperçu de Windows, première page approchée, ou icône.
+fn preview_worker(shared: &Shared, cache: &ThumbCache) {
+    while let Some(key) = shared.next(|q| (!q.other_thumbs.is_empty()).then(|| q.other_thumbs.remove(0))) {
+        let path = &key.path;
+        let office = preview::is_office(path) && library::on_disk(path);
+        let known = || {
+            let own = office.then(|| preview::embedded(path)).flatten();
+            let image = own.map_or_else(|| liasse_devices::preview::thumbnail(path, thumbs::SIZE), Ok)?;
+            ensure!(!office || !preview::blank(&image), "aperçu vide");
+            Ok(image)
+        };
+        if let Ok(image) = guard(known) {
+            let image = flatten_alpha(images::shrink(image, thumbs::SIZE));
+            finish_thumb(shared, cache, key, Ok((image, 1)));
+            continue;
+        }
+        if office && let Ok(pdf) = guard(|| preview::first_page(path)) {
+            // PDFium ne travaille que sur son propre fil.
+            shared.lock().jobs.push_back(Job::Preview { key, pdf });
+            shared.wake.notify_all();
+            continue;
+        }
+        let made = guard(|| Ok((icon_sheet(liasse_devices::preview::icon(path, ICON)?), 1)));
+        finish_thumb(shared, cache, key, made);
+    }
+}
+
+const ICON: u32 = 144;
+
+/// Icône au milieu d'une feuille blanche, aux proportions des autres documents.
+fn icon_sheet(icon: DynamicImage) -> RgbImage {
+    let mut sheet = RgbImage::from_pixel(thumbs::SIZE * 10 / 14, thumbs::SIZE, image::Rgb([255; 3]));
+    let icon = flatten_alpha(images::shrink(icon, ICON));
+    let (x, y) = ((sheet.width() - icon.width()) / 2, (sheet.height() - icon.height()) / 2);
+    image::imageops::replace(&mut sheet, &icon, x.into(), y.into());
+    sheet
 }
 
 fn finish_thumb(shared: &Shared, cache: &ThumbCache, key: ThumbKey, made: Result<(RgbImage, u32)>) {
@@ -594,6 +645,13 @@ impl PdfWorker {
                 });
                 self.shared.send(Event::Text { text: text.unwrap_or_default() });
             }
+            Job::Preview { key, pdf } => {
+                let made = guard(|| {
+                    let doc = pdfium::get()?.load_pdf_from_byte_vec(pdf, None)?;
+                    Ok((thumbnail(&doc.pages().get(0)?)?, 1))
+                });
+                finish_thumb(&self.shared, &self.cache, key, made);
+            }
             Job::Sizes { path, stamp, reply } => {
                 let sizes = self.open_document(&path, stamp).map(|d| d.sizes).map_err(|e| match e {
                     OpenError::Password => anyhow!("Ouvrez d'abord ce document protégé, avec son mot de passe."),
@@ -711,12 +769,7 @@ impl PdfWorker {
             &transient
         };
         let page = doc.pages().get(key.page as PdfPageIndex)?;
-        let (w, h) = (page.width().value.max(1.0), page.height().value.max(1.0));
-        let scale = thumbs::SIZE as f32 / w.max(h);
-        let side = |v: f32| (v * scale).round().max(1.0) as Pixels;
-        let config = PdfRenderConfig::new().set_fixed_size(side(w), side(h));
-        let image = render(&page, config)?;
-        Ok((DynamicImage::ImageRgba8(image).into_rgb8(), doc.pages().len() as u32))
+        Ok((thumbnail(&page)?, doc.pages().len() as u32))
     }
 
     fn find(&mut self, path: &Path, stamp: Stamp, query: &str, page: usize) -> Result<Vec<Rect>> {
@@ -814,6 +867,14 @@ fn pick_pdf(q: &mut Queue, resume: bool) -> Option<PdfWork> {
     }
     let (path, stamp) = q.index.pop_front()?;
     Some(PdfWork::Index(path, stamp, q.index.len()))
+}
+
+fn thumbnail(page: &PdfPage) -> Result<RgbImage> {
+    let (w, h) = (page.width().value.max(1.0), page.height().value.max(1.0));
+    let scale = thumbs::SIZE as f32 / w.max(h);
+    let side = |v: f32| (v * scale).round().max(1.0) as Pixels;
+    let image = render(page, PdfRenderConfig::new().set_fixed_size(side(w), side(h)))?;
+    Ok(DynamicImage::ImageRgba8(image).into_rgb8())
 }
 
 fn render(page: &PdfPage, config: PdfRenderConfig) -> Result<RgbaImage> {

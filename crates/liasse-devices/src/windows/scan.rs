@@ -13,12 +13,13 @@ use windows::Win32::System::Com::StructuredStorage::{
     PROPSPEC, PROPSPEC_0, PROPVARIANT, PropVariantToBSTR, PropVariantToInt32,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree, 
     IStream, STREAM_SEEK_END, STREAM_SEEK_SET,
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{BSTR, GUID, HRESULT, implement};
 
+use super::com::Com;
 use crate::{Color, ScanSettings, ScannedPage, Scanner, Source};
 
 /// Type d'appareil « scanner », dans les seize bits hauts de `WIA_DIP_DEV_TYPE`.
@@ -26,24 +27,6 @@ const SCANNER: i32 = 1;
 const PROPERTY_ID: u32 = 1;
 /// Première valeur libre pour les propriétés : exigée par `WriteMultiple`.
 const FIRST_FREE: u32 = 2;
-
-/// Prépare COM pour ce fil, et le libère à la fin.
-struct Com;
-
-impl Com {
-    fn start() -> Result<Self> {
-        // SAFETY : chaque initialisation réussie est suivie d'une libération, dans `drop`.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
-        Ok(Self)
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        // SAFETY : répond à l'initialisation réussie de `start`, sur le même fil.
-        unsafe { CoUninitialize() };
-    }
-}
 
 fn manager() -> Result<IWiaDevMgr2> {
     // SAFETY : COM est prêt sur ce fil.

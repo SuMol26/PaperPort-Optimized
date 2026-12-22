@@ -11,11 +11,14 @@ crossbeam-channel.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+liasse-devices.workspace = true
 lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
 pdfium-render = { version = "0.9.8", default-features = false, features = ["image_latest", "pdfium_latest", "thread_safe"] }
+quick-xml = "0.41"
 rusqlite = { version = "0.44", features = ["bundled"] }
 tiff = "0.11"
 trash = "5"
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }

@@ -109,6 +109,17 @@ pub fn paint_document(painter: &Painter, area: Rect, thumb: Option<&Thumb>, path
         }
     }
     painter.rect_stroke(sheet, 1.0, line, StrokeKind::Outside);
+    // Un document qui s'ouvre dans un autre programme dit lequel : « DOCX », « XLSX »…
+    if Kind::of(path) == Kind::Other
+        && area.width() > 60.0
+        && let Some(extension) = path.extension().and_then(|e| e.to_str()).filter(|e| e.len() <= 5)
+    {
+        let text = painter.layout_no_wrap(extension.to_uppercase(), FontId::proportional(12.5), Color32::WHITE);
+        let size = text.size() + vec2(12.0, 5.0);
+        let badge = Rect::from_min_size(sheet.left_bottom() + vec2(6.0, -size.y - 6.0), size);
+        painter.rect_filled(badge, 4.0, program_color(extension));
+        painter.galley(badge.min + vec2(6.0, 2.5), text, Color32::WHITE);
+    }
     if pages > 1 && area.width() > 60.0 {
         let text = painter.layout_no_wrap(pages.to_string(), FontId::proportional(11.5), p.panel);
         let badge = Rect::from_min_size(
@@ -117,6 +128,21 @@ pub fn paint_document(painter: &Painter, area: Rect, thumb: Option<&Thumb>, path
         );
         painter.rect_filled(badge, 8.0, p.text);
         painter.galley(badge.min + vec2(5.0, 1.5), text, p.panel);
+    }
+}
+
+/// Bleu pour un texte, vert pour un tableau, orange pour une présentation.
+fn program_color(extension: &str) -> Color32 {
+    let extension = extension.to_ascii_lowercase();
+    let starts = |all: &[&str]| all.iter().any(|start| extension.starts_with(start));
+    if starts(&["doc", "dot", "odt", "rtf"]) {
+        Color32::from_rgb(0x2B, 0x57, 0x9A)
+    } else if starts(&["xls", "xlt", "ods", "csv"]) {
+        Color32::from_rgb(0x1E, 0x6B, 0x41)
+    } else if starts(&["ppt", "pps", "pot", "odp"]) {
+        Color32::from_rgb(0xB0, 0x41, 0x20)
+    } else {
+        Color32::from_rgb(0x52, 0x5F, 0x6B)
     }
 }
 
