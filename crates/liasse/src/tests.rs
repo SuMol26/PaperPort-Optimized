@@ -353,6 +353,22 @@ fn scanned_pages_become_one_document_in_the_current_folder() {
     assert!(s.ui.query_by_label("Assistant de capture").is_none());
 }
 
+#[test]
+fn a_scan_takes_the_name_and_folder_found_in_its_text() {
+    use crate::devices::News;
+    let mut s = Session::start();
+    let folder = s.docs.join("Factures");
+    std::fs::create_dir(&folder).unwrap();
+    let page = |shade| pages::scanned_page(image::GrayImage::from_pixel(83, 117, image::Luma([shade])).into(), 10).unwrap();
+    s.app_mut().receive_page(page(0));
+    s.app_mut().device_news(News::Named { name: "Facture EDF, mars 2026".into(), folder: Some(folder.clone()) });
+    s.ui.run_steps(3);
+    s.click("Ranger plutôt dans « Factures »");
+    s.click("Terminé : enregistrer");
+    s.idle();
+    assert!(folder.join("Facture EDF, mars 2026.pdf").exists());
+}
+
 /// Une fenêtre sans écran, dessinée par `liasse-paint` comme la vraie.
 struct Offscreen {
     ctx: Context,
@@ -514,4 +530,126 @@ fn a_new_version_is_offered_and_can_wait() {
     assert!(s.ui.query_by_label("La version 99.0.0 de Liasse est disponible.").is_some());
     s.click("Plus tard");
     assert!(s.ui.query_by_label_contains("disponible").is_none());
+}
+
+#[test]
+fn originals_can_be_kept_and_pages_copied_between_documents() {
+    let mut s = Session::start();
+    s.app_mut().settings.keep_originals = true;
+    let paths = vec![s.docs.join("alpha.pdf"), s.docs.join("beta.pdf")];
+    s.app_mut().stack(paths);
+    s.idle();
+    assert_eq!((s.page_count("alpha - pile.pdf"), s.page_count("alpha.pdf"), s.page_count("beta.pdf")), (4, 3, 1));
+
+    let context = s.app().ctx.clone();
+    let run = |s: &mut Session, command| {
+        // Les commandes visent la fenêtre du document, prêtée le temps d'une image.
+        let app = s.app_mut();
+        app.active = app.windows.last().unwrap().id;
+        app.viewer = app.windows.last_mut().and_then(|w| w.viewer.take());
+        app.execute(&context, command);
+        let viewer = app.viewer.take();
+        app.windows.last_mut().unwrap().viewer = viewer;
+        s.ui.run_steps(3);
+        s.idle();
+    };
+    s.open("beta");
+    run(&mut s, crate::command::Command::CopyPages);
+    s.until("pages copiées", |s| s.ui.query_by_label_contains("Pages copiées").is_some());
+    run(&mut s, crate::command::Command::PastePages);
+    assert_eq!(s.page_count("beta.pdf"), 2);
+}
+
+#[test]
+fn a_rectangle_drawn_around_documents_chooses_them() {
+    let mut s = Session::start();
+    let area = s.ui.get_by_label("alpha").rect().union(s.ui.get_by_label("beta").rect());
+    s.drag(area.right_bottom() + vec2(60.0, 40.0), area.left_top() + vec2(20.0, 20.0));
+    assert_eq!(s.app().desktop.selected_in_order().len(), 2);
+    s.drag(area.right_bottom() + vec2(60.0, 40.0), area.right_top() + vec2(-20.0, 20.0));
+    assert_eq!(s.app().desktop.selected_in_order(), [s.docs.join("beta.pdf")]);
+    s.ui.hover_at(area.right_bottom() + vec2(60.0, 40.0));
+    s.ui.drag_at(area.right_bottom() + vec2(60.0, 40.0));
+    s.ui.drop_at(area.right_bottom() + vec2(60.0, 40.0));
+    s.ui.run_steps(3);
+    assert!(s.app().desktop.selected_in_order().is_empty());
+}
+
+#[test]
+fn folder_notes_are_given_to_new_documents_and_the_undone_is_redone() {
+    let mut s = Session::start();
+    let other = s.docs.parent().unwrap().join("recu.pdf");
+    sample(&other, &["reçu"]);
+    s.click("Outils");
+    s.click("Notes du dossier");
+    s.ui.get_by_label("Auteur").focus();
+    s.ui.get_by_label("Auteur").type_text("Camille");
+    s.ui.run_steps(3);
+    s.click("Enregistrer");
+    let docs = s.docs.clone();
+    s.app_mut().import(vec![other], docs);
+    s.idle();
+    let added = s.docs.join("recu.pdf");
+    let author = |path: &Path| {
+        let doc = Document::load(path).unwrap();
+        let info = doc.trailer.get_deref(b"Info", &doc).and_then(Object::as_dict).cloned();
+        info.ok().and_then(|info| lopdf::decode_text_string(info.get(b"Author").ok()?).ok())
+    };
+    assert_eq!(author(&added).as_deref(), Some("Camille"));
+    assert_eq!(author(&s.docs.join("alpha.pdf")), None);
+    s.click("Édition");
+    s.click("Annuler");
+    s.idle();
+    assert!(!added.exists());
+    s.click("Rétablir");
+    s.idle();
+    assert_eq!(author(&added).as_deref(), Some("Camille"));
+}
+
+#[test]
+fn documents_are_saved_in_other_formats() {
+    use liasse_core::export::{Export, Format, Ink};
+    let mut s = Session::start();
+    let alpha = s.docs.join("alpha.pdf");
+    let export = Export { format: Format::Jpeg, resolution: 72, ..Default::default() };
+    let place = s.docs.join("image.jpg");
+    s.app_mut().save_as(vec![alpha.clone()], export, place);
+    s.idle();
+    let pages = [1, 2, 3].map(|n| s.docs.join(format!("image - page {n}.jpg")));
+    for page in &pages {
+        assert_eq!(image::open(page).unwrap().width(), 200);
+    }
+    let tiff = s.docs.join("tout.tif");
+    let export = Export { format: Format::Tiff, ink: Ink::BlackAndWhite, resolution: 144, ..Default::default() };
+    s.app_mut().save_as(vec![alpha.clone()], export, tiff.clone());
+    s.idle();
+    assert_eq!(liasse_core::images::page_count(&tiff).unwrap(), 3);
+    let docs = s.docs.clone();
+    s.app_mut().save_as(vec![pages[0].clone(), alpha.clone()], Export::default(), docs);
+    s.idle();
+    // « alpha.pdf » existe déjà : jamais remplacé sans l'avoir demandé.
+    assert!(s.docs.join("alpha (2).pdf").exists() && s.docs.join("image - page 1.pdf").exists());
+}
+
+#[test]
+fn a_damaged_document_is_repaired() {
+    let mut s = Session::start();
+    let (alpha, broken) = (s.docs.join("alpha.pdf"), s.docs.join("casse.pdf"));
+    // La table des objets manque, comme après une copie interrompue.
+    let bytes = std::fs::read(&alpha).unwrap();
+    let cut = bytes.windows(4).rposition(|w| w == b"xref").unwrap();
+    let cut = bytes[..cut].windows(4).rposition(|w| w == b"xref").unwrap_or(cut);
+    std::fs::write(&broken, &bytes[..cut]).unwrap();
+    assert!(!pages::intact(&bytes[..cut]));
+    s.until("le document abîmé", |s| s.ui.query_by_label("casse").is_some());
+    s.click("casse");
+    s.click("Outils");
+    s.click("Réparer un PDF");
+    s.idle();
+    assert_eq!(pages::open(&broken).unwrap().page_iter().count(), 3);
+    let repaired = std::fs::read(&broken).unwrap();
+    assert!(pages::intact(&repaired));
+    s.click("Réparer un PDF");
+    s.idle();
+    assert_eq!(std::fs::read(&broken).unwrap(), repaired);
 }

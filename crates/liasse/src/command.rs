@@ -108,6 +108,23 @@ pub enum Command {
     Sharpen,
     Resize,
     Update,
+    NumberPages,
+    CopyPages,
+    PastePages,
+    ChoosePages,
+    ChooseAll,
+    ChooseOdd,
+    ChooseEven,
+    FourUp,
+    ContactSheet,
+    BlankPdf,
+    Compose,
+    Redo,
+    SaveAs,
+    Repair,
+    WindowsProperties,
+    FolderNotes,
+    Searchable,
 }
 
 pub struct Spec {
@@ -128,6 +145,12 @@ impl Command {
             NewFolder => ("Nouveau dossier", ph::FOLDER_PLUS, "Créer un dossier ici", Some((Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::N))),
             AddRoot => ("Ajouter un dossier", ph::FOLDER_OPEN, "Afficher un dossier existant, sans rien déplacer", None),
             Undo => ("Annuler", ph::ARROW_COUNTER_CLOCKWISE, "Annuler la dernière opération sur les fichiers", Some((CTRL, Key::Z))),
+            Redo => ("Rétablir", ph::ARROW_CLOCKWISE, "Refaire l'opération annulée", Some((CTRL, Key::Y))),
+            SaveAs => ("Enregistrer sous…", ph::FLOPPY_DISK, "Enregistrer en PDF, JPEG, PNG, TIFF ou BMP, avec le choix des couleurs et de la résolution", Some((Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S))),
+            Repair => ("Réparer un PDF", ph::WRENCH, "Réécrire un PDF abîmé avec tout ce qui peut y être retrouvé", None),
+            WindowsProperties => ("Propriétés Windows", ph::WINDOWS_LOGO, "Taille, dates, partage et droits, dans la fenêtre de Windows", None),
+            FolderNotes => ("Notes du dossier", ph::NOTEPAD, "Titre, auteur, sujet et mots-clés donnés à tout ce qui arrive dans ce dossier", None),
+            Searchable => ("Écrire le texte lu", ph::TEXT_ALIGN_LEFT, "Rendre un PDF numérisé cherchable dans tous les programmes", None),
             Refresh => ("Actualiser", ph::ARROWS_CLOCKWISE, "Relire les dossiers et mettre l'index à jour", Some((NONE, Key::F5))),
             ViewThumbnails => ("En vignettes", ph::SQUARES_FOUR, "Afficher les vignettes", None),
             ViewDetails => ("En liste détaillée", ph::LIST_BULLETS, "Afficher la liste détaillée", None),
@@ -207,6 +230,17 @@ impl Command {
             Options => ("Options du bureau", ph::GEAR_SIX, "Taille du texte, couleurs, numérisation", None),
             Close => ("Fermer", ph::X_SQUARE, "Fermer ce document. La croix de la fenêtre fait pareil", Some((CTRL, Key::W))),
             Update => ("Mettre à jour", ph::CLOUD_ARROW_DOWN, "Installer la dernière version de Liasse, puis la rouvrir", None),
+            NumberPages => ("Numéroter", ph::LIST_NUMBERS, "Écrire un numéro sur chaque page", None),
+            CopyPages => ("Copier la page", ph::COPY_SIMPLE, "Copier les pages choisies, pour les coller dans un autre document (Ctrl+C)", None),
+            PastePages => ("Coller la page", ph::CLIPBOARD_TEXT, "Coller les pages copiées après la page affichée (Ctrl+V)", None),
+            ChoosePages => ("Choisir", ph::CHECKS, "Choisir plusieurs pages à la fois", None),
+            ChooseAll => ("Toutes les pages", ph::CHECKS, "Choisir toutes les pages", None),
+            ChooseOdd => ("Pages impaires", ph::NUMBER_CIRCLE_ONE, "Choisir les pages 1, 3, 5…", None),
+            ChooseEven => ("Pages paires", ph::NUMBER_CIRCLE_TWO, "Choisir les pages 2, 4, 6…", None),
+            FourUp => ("Quatre pages en une", ph::GRID_FOUR, "Créer un PDF avec quatre pages par feuille", None),
+            ContactSheet => ("Planche de vignettes", ph::GRID_NINE, "Créer un PDF qui montre toutes les pages en petit", None),
+            BlankPdf => ("PDF vide", ph::FILE_PLUS, "Créer un document vide dans ce dossier", None),
+            Compose => ("Mettre en page", ph::LAYOUT, "Quatre pages en une, ou planche de vignettes", None),
             Retouch => ("Retoucher", ph::MAGIC_WAND, "Améliorer et nettoyer des pages numérisées", None),
             Enhance => ("Améliorer", ph::SPARKLE, "Fond blanc et texte bien noir, sans rien régler", None),
             Straighten => ("Redresser", ph::PARALLELOGRAM, "Remettre le texte à l'horizontale", None),
@@ -234,10 +268,10 @@ impl Command {
         let [r, g, b] = match self {
             NewFolder | AddRoot | Reveal | ToggleFolders | ManageFolders | Explorer | CopyTo | MoveTo | ToolHighlight | ToolNote => [0xFF, 0xC4, 0x3D],
             Quit | Close | ToolErase | ToolKeep | CleanEdges | Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
-            Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow | Update => [0x4F, 0xB8, 0x6B],
-            ToolCrop | TrimMargins | FillHoles | Despeckle | Stack | Unstack | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
-            Straighten | Undo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
-            Retouch | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
+            Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow | Update | PastePages | BlankPdf => [0x4F, 0xB8, 0x6B],
+            ToolCrop | TrimMargins | FillHoles | Despeckle | Stack | Unstack | NumberPages | CopyPages | FourUp | ContactSheet | Compose | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
+            Straighten | Undo | Redo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
+            Retouch | Repair | Searchable | FolderNotes | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
             _ => [0x6F, 0xAE, 0xF0],
         };
         Color32::from_rgb(r, g, b)
@@ -248,7 +282,7 @@ impl Command {
         use Command::*;
         matches!(
             self,
-            ScanNow | ScanSettings | Undo | Refresh | RotateLeft | RotateRight | Rotate180 | FolderBack | FitHeight | Arrange | FirstPage | LastPage | MovePageUp | MovePageDown | PreviousPage | NextPage
+            ScanNow | ScanSettings | Undo | Redo | Refresh | RotateLeft | RotateRight | Rotate180 | FolderBack | FitHeight | Arrange | FirstPage | LastPage | MovePageUp | MovePageDown | PreviousPage | NextPage
                 | FitWidth | ToolArrow | ToolLine
         )
     }
@@ -307,13 +341,13 @@ pub struct TabSpec {
 /// Menu du bouton rond de PaperPort, en haut à gauche.
 pub const MAIN_MENU: &[&[Command]] = {
     use Command::*;
-    &[&[NewFolder, Open, Import], &[Print], &[Enlarge, ToggleTheme, Options, About], &[Quit]]
+    &[&[NewFolder, Open, Import, SaveAs], &[Print], &[Enlarge, ToggleTheme, Options, About], &[Quit]]
 };
 
 /// Le même, dans la fenêtre d'un document. Rien n'y ferme toute l'application.
 pub const VIEWER_MENU: &[&[Command]] = {
     use Command::*;
-    &[&[Back, OpenExternal, OpenWith], &[Print], &[Enlarge, ToggleTheme, About], &[Close]]
+    &[&[Back, OpenExternal, OpenWith, SaveAs], &[Print], &[Enlarge, ToggleTheme, About], &[Close]]
 };
 
 /// Accès rapide de la fenêtre d'image de PaperPort.
@@ -351,7 +385,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
             name: "Édition",
             groups: &[
                 &[One(Paste), One(Cut), One(Copy), One(Delete)],
-                &[One(Undo)],
+                &[One(Undo), One(Redo)],
                 &[One(SelectAll), One(SelectNone)],
             ],
         },
@@ -361,7 +395,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
             groups: &[
                 &[One(Rename)],
                 &[One(CopyTo), One(MoveTo), One(Duplicate)],
-                &[One(Stack), One(Unstack)],
+                &[One(Stack), One(Unstack), Menu(Compose, &[FourUp, ContactSheet])],
                 &[One(RotateLeft), One(RotateRight), One(Rotate180), One(ToPdf)],
                 &[Menu(Retouch, RETOUCH)],
             ],
@@ -369,7 +403,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
         TabSpec {
             tab: Tab::Tools,
             name: "Outils",
-            groups: &[&[One(ManageFolders), One(NewFolder)], &[One(Explorer), One(Reveal)]],
+            groups: &[&[One(ManageFolders), One(NewFolder), One(FolderNotes)], &[One(BlankPdf), One(Searchable), One(Repair)], &[One(Explorer), One(Reveal), One(WindowsProperties)]],
         },
         TabSpec { tab: Tab::Help, name: "Aide", groups: &[&[One(Update), One(About)]] },
     ]
@@ -386,12 +420,13 @@ pub const VIEWER_TABS: &[TabSpec] = {
             groups: &[
                 &[One(RotateLeft), One(RotateRight), One(Rotate180)],
                 &[One(MovePageUp), One(MovePageDown), One(InsertPages), One(ExtractPages), One(DeletePages)],
+                &[Menu(ChoosePages, &[ChooseAll, ChooseOdd, ChooseEven]), One(CopyPages), One(PastePages), One(NumberPages)],
             ],
         },
         TabSpec {
             tab: Tab::PageEdit,
             name: "Édition",
-            groups: &[&[One(Undo)], &[One(CopyText), One(ToolText)], &[One(Find)]],
+            groups: &[&[One(Undo), One(Redo)], &[One(CopyText), One(ToolText), One(Searchable)], &[One(Find)]],
         },
         TabSpec {
             tab: Tab::PageView,

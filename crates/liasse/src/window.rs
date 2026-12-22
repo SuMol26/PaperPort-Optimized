@@ -15,8 +15,9 @@ use egui::{Context, FullOutput, ViewportBuilder, ViewportCommand, ViewportId, Vi
 use egui_winit::accesskit_winit;
 use liasse_paint::{Painter, Target, Textures};
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key as WinitKey, ModifiersState};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowId};
 
@@ -86,6 +87,7 @@ struct View {
     surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
     painter: Painter,
     info: ViewportInfo,
+    modifiers: ModifiersState,
     /// Image demandée par nous ; sinon, c'est le système qui a perdu le contenu de la fenêtre.
     asked: bool,
     /// Fenêtre tout juste montrée : le système n'a encore rien d'elle.
@@ -137,6 +139,7 @@ impl View {
             surface,
             painter: Painter::default(),
             info,
+            modifiers: ModifiersState::empty(),
             asked: false,
             fresh: false,
             last: Instant::now(),
@@ -379,6 +382,18 @@ impl ApplicationHandler<Wake> for Runner {
         }
         let view = &mut self.views[index];
         let response = view.input.on_window_event(&view.window, &event);
+        if let WindowEvent::ModifiersChanged(modifiers) = &event {
+            view.modifiers = modifiers.state();
+        }
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && key.state == ElementState::Pressed
+            && !key.repeat
+            && view.modifiers == ModifiersState::CONTROL
+            && matches!(&key.logical_key, WinitKey::Character(c) if c.eq_ignore_ascii_case("v"))
+            && let Some(app) = &mut self.app
+        {
+            app.pasted = Some(view.id);
+        }
         match event {
             // Windows garde la main pendant qu'on étire la fenêtre : pas d'attente possible.
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => view.ask(),

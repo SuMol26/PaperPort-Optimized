@@ -7,3 +7,4 @@ pub mod paperport;
 pub mod preview;
 pub mod print;
 pub mod scan;
+pub mod shell;

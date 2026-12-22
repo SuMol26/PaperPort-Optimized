@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use image::{DynamicImage, RgbImage, RgbaImage};
 use liasse_devices::{Word, ocr};
@@ -24,7 +24,7 @@ use crate::index::{Hit, Index, Matching, Record, Unread};
 use crate::library::{Kind, Stamp, walk};
 use crate::pages::Info;
 use crate::thumbs::{self, ThumbCache};
-use crate::{images, library, pdfium, preview, words};
+use crate::{images, library, naming, pdfium, preview, words};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ThumbKey {
@@ -93,6 +93,8 @@ enum Job {
     Open { path: PathBuf, stamp: Stamp, password: Option<String> },
     Text { path: PathBuf, stamp: Stamp, page: usize, area: Option<Rect> },
     Release { path: PathBuf, done: Sender<()> },
+    /// Relit un PDF, et le réécrit au propre si `rewrite`.
+    Check { path: PathBuf, rewrite: bool, reply: Sender<Result<Vec<u8>>> },
     /// Première page approchée d'un document de bureautique.
     Preview { key: ThumbKey, pdf: Vec<u8> },
     Sizes { path: PathBuf, stamp: Stamp, reply: Sender<Result<Vec<[f32; 2]>>> },
@@ -167,6 +169,7 @@ pub struct Engine {
     search: Sender<SearchQuery>,
     sync: Sender<Vec<PathBuf>>,
     threads: Vec<thread::JoinHandle<()>>,
+    index: PathBuf,
 }
 
 impl Engine {
@@ -283,7 +286,7 @@ impl Engine {
             }
         }))?;
 
-        Ok(Self { shared, events, search, sync, threads })
+        Ok(Self { shared, events, search, sync, threads, index: index_db })
     }
 
     /// Remplace la liste de ce qui est visible, le plus urgent d'abord.
@@ -381,6 +384,42 @@ impl Engine {
         let (reply, answer) = crossbeam_channel::bounded(1);
         self.job(Job::Render { path: path.into(), stamp, page, width, notes, reply });
         Ok(DynamicImage::from(answer.recv()??).into_rgb8())
+    }
+
+    /// Mots lus sur chaque page numérisée d'un document.
+    pub fn scanned_words(&self, path: &Path, stamp: Stamp) -> Result<Vec<(usize, Vec<Word>)>> {
+        Index::open(&self.index)?.all_words(path, stamp)
+    }
+
+    /// Dossier où ranger un document : celui qui en porte le nom, sinon celui qui en contient
+    /// déjà le plus de semblables.
+    pub fn folder_for(&self, found: &naming::Found, roots: &[PathBuf]) -> Option<PathBuf> {
+        if let Some(folder) = found.folder(&naming::folders(roots)) {
+            return Some(folder);
+        }
+        let query = format!("{} {}", found.kind?, found.sender.as_deref()?);
+        let hits = Index::open(&self.index).ok()?.search(&query, roots, Matching::Words, 60).ok()?;
+        let mut count: HashMap<&Path, usize> = HashMap::new();
+        for hit in &hits {
+            *count.entry(hit.path.parent()?).or_default() += 1;
+        }
+        count.into_iter().max_by_key(|(folder, n)| (*n, std::cmp::Reverse(*folder))).map(|(folder, _)| folder.into())
+    }
+
+    /// Dit si un PDF s'ouvre et se dessine. Attend la réponse. Un PDF protégé est supposé bon.
+    pub fn check(&self, path: &Path) -> Result<()> {
+        self.checked(path, false).map(drop)
+    }
+
+    /// Réécrit un PDF abîmé, avec tout ce que PDFium a pu y retrouver.
+    pub fn repaired(&self, path: &Path) -> Result<Vec<u8>> {
+        self.checked(path, true)
+    }
+
+    fn checked(&self, path: &Path, rewrite: bool) -> Result<Vec<u8>> {
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        self.job(Job::Check { path: path.into(), rewrite, reply });
+        answer.recv()?
     }
 
     /// Texte d'une page, ou d'une zone en coordonnées affichées (0 à 1).
@@ -816,6 +855,22 @@ impl PdfWorker {
                 });
                 let _ = reply.send(image);
             }
+            Job::Check { path, rewrite, reply } => {
+                let checked = guard(|| {
+                    let doc = match self.load(&path) {
+                        Err(OpenError::Password) if !rewrite => return Ok(Vec::new()),
+                        Err(OpenError::Password) => bail!("Ce document est protégé par un mot de passe."),
+                        Err(OpenError::Other(e)) => bail!(e),
+                        Ok(doc) => doc,
+                    };
+                    ensure!(!doc.pages().is_empty(), "Ce PDF n'a aucune page.");
+                    for page in doc.pages().iter() {
+                        thumbnail(&page)?;
+                    }
+                    Ok(if rewrite { doc.save_to_bytes()? } else { Vec::new() })
+                });
+                let _ = reply.send(checked);
+            }
             Job::Release { path, done } => {
                 self.docs.retain(|(p, ..)| *p != path);
                 if let Some(current) = self.indexing.take_if(|i| i.path == path) {
@@ -1102,5 +1157,6 @@ fn info(doc: &PdfDocument) -> Info {
         author: get(PdfDocumentMetadataTagType::Author),
         subject: get(PdfDocumentMetadataTagType::Subject),
         keywords: get(PdfDocumentMetadataTagType::Keywords),
+        custom: None,
     }
 }

@@ -26,6 +26,23 @@ pub fn open(path: &Path) -> Result<Document> {
     Ok(doc)
 }
 
+/// La fin du fichier mène-t-elle bien à la table de ses objets ? Un fichier coupé s'ouvre
+/// parfois quand même, après une longue recherche, mais pas dans tous les programmes.
+pub fn intact(bytes: &[u8]) -> bool {
+    let find = |part: &[u8], text: &[u8]| part.windows(text.len()).rposition(|w| w == text);
+    let Some(start) = bytes.windows(5).take(1024).position(|w| w == b"%PDF-") else { return false };
+    let tail = &bytes[bytes.len().saturating_sub(1024)..];
+    let Some(at) = find(tail, b"startxref") else { return false };
+    let place = String::from_utf8_lossy(&tail[at + 9..]);
+    let Some(place) = place.split_whitespace().next().and_then(|n| n.parse::<usize>().ok()) else { return false };
+    // Selon les programmes, compté depuis le début du fichier ou depuis l'en-tête.
+    find(tail, b"%%EOF").is_some()
+        && [place, place.saturating_add(start)].iter().any(|&place| {
+            let there = bytes.get(place..).unwrap_or_default().trim_ascii_start();
+            there.starts_with(b"xref") || there.first().is_some_and(u8::is_ascii_digit)
+        })
+}
+
 pub fn to_bytes(doc: &mut Document) -> Result<Vec<u8>> {
     doc.prune_objects();
     let mut bytes = Vec::new();
@@ -40,7 +57,7 @@ pub fn to_bytes(doc: &mut Document) -> Result<Vec<u8>> {
 
 /// Ramène l'arbre des pages à une seule liste. Les attributs hérités sont recopiés
 /// sur chaque page : on peut ensuite la déplacer sans rien perdre.
-fn flatten(doc: &mut Document) -> Result<Vec<ObjectId>> {
+pub(crate) fn flatten(doc: &mut Document) -> Result<Vec<ObjectId>> {
     const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
     let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
     let mut seen = HashSet::new();
@@ -204,6 +221,13 @@ pub fn insert_file(path: &Path, other: &Path, at: usize) -> Result<Vec<u8>> {
     to_bytes(&mut doc)
 }
 
+/// Insère des pages copiées, avant la page `at`.
+pub fn insert_pages(path: &Path, copied: &[u8], at: usize) -> Result<Vec<u8>> {
+    let mut doc = open(path)?;
+    insert(&mut doc, Document::load_mem(copied)?, at)?;
+    to_bytes(&mut doc)
+}
+
 /// Sépare un document : un PDF par page.
 pub fn unstack(path: &Path) -> Result<Vec<Vec<u8>>> {
     let mut doc = open(path)?;
@@ -230,7 +254,7 @@ pub fn extract(path: &Path, pages: &[usize]) -> Result<Vec<u8>> {
     extract_ids(&doc, &all, &keep)
 }
 
-fn pick(all: &[ObjectId], pages: &[usize]) -> Result<Vec<ObjectId>> {
+pub(crate) fn pick(all: &[ObjectId], pages: &[usize]) -> Result<Vec<ObjectId>> {
     pages
         .iter()
         .map(|&i| all.get(i).copied().with_context(|| format!("la page {} n'existe pas", i + 1)))
@@ -286,16 +310,59 @@ pub fn rotate(path: &Path, pages: &[usize], degrees: i64) -> Result<Vec<u8>> {
 }
 
 /// Propriétés d'un document, au sens des « notes » d'un élément.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Info {
     pub title: String,
     pub author: String,
     pub subject: String,
     pub keywords: String,
+    /// Propriétés ajoutées par la personne. `None` : pas lues, à laisser telles quelles.
+    #[serde(skip)]
+    pub custom: Option<Vec<(String, String)>>,
+}
+
+/// Clés qui ont un sens pour les programmes.
+const STANDARD: [&[u8]; 9] =
+    [b"Title", b"Author", b"Subject", b"Keywords", b"Creator", b"Producer", b"CreationDate", b"ModDate", b"Trapped"];
+
+pub fn custom_info(path: &Path) -> Result<Vec<(String, String)>> {
+    let doc = open(path)?;
+    let Ok(info) = doc.trailer.get_deref(b"Info", &doc).and_then(Object::as_dict) else { return Ok(Vec::new()) };
+    Ok(info
+        .iter()
+        .filter(|(key, _)| !STANDARD.contains(&key.as_slice()))
+        .filter_map(|(key, value)| {
+            let text = lopdf::decode_text_string(doc.dereference(value).ok()?.1).ok()?;
+            Some((String::from_utf8_lossy(key).into_owned(), text))
+        })
+        .collect())
 }
 
 pub fn set_info(path: &Path, info: &Info) -> Result<Vec<u8>> {
-    let mut doc = open(path)?;
+    write_info(open(path)?, info)
+}
+
+/// Donne à un PDF les propriétés qui lui manquent. Les siennes ne changent pas.
+pub fn complete_info(bytes: &[u8], info: &Info) -> Result<Vec<u8>> {
+    let doc = Document::load_mem(bytes)?;
+    ensure!(!doc.is_encrypted() && !doc.was_encrypted(), "Ce PDF est protégé.");
+    let own = doc.trailer.get_deref(b"Info", &doc).and_then(Object::as_dict).cloned().unwrap_or_default();
+    let pick = |key: &[u8], new: &str| {
+        let own = own.get(key).ok().and_then(|v| lopdf::decode_text_string(doc.dereference(v).ok()?.1).ok());
+        own.filter(|own| !own.trim().is_empty()).unwrap_or_else(|| new.to_owned())
+    };
+    let info = Info {
+        title: pick(b"Title", &info.title),
+        author: pick(b"Author", &info.author),
+        subject: pick(b"Subject", &info.subject),
+        keywords: pick(b"Keywords", &info.keywords),
+        custom: None,
+    };
+    write_info(doc, &info)
+}
+
+fn write_info(mut doc: Document, info: &Info) -> Result<Vec<u8>> {
     let existing = doc.trailer.get(b"Info").ok().cloned();
     let (id, mut dict) = match &existing {
         Some(object) => {
@@ -314,6 +381,18 @@ pub fn set_info(path: &Path, info: &Info) -> Result<Vec<u8>> {
             dict.remove(key.as_bytes());
         } else {
             dict.set(key, text_string(value));
+        }
+    }
+    if let Some(custom) = &info.custom {
+        let known: Vec<Vec<u8>> = dict.iter().map(|(k, _)| k.clone()).filter(|k| !STANDARD.contains(&k.as_slice())).collect();
+        for key in known {
+            dict.remove(&key);
+        }
+        for (key, value) in custom {
+            let key = key.trim();
+            if !key.is_empty() && !STANDARD.contains(&key.as_bytes()) {
+                dict.set(key, text_string(value));
+            }
         }
     }
     let id = id.unwrap_or_else(|| doc.new_object_id());
@@ -410,7 +489,7 @@ fn within(area: Rect, cut: Rect) -> Rect {
 }
 
 /// Partie visible d'une page dont les attributs hérités ont été recopiés par `flatten`.
-fn geometry(doc: &Document, page: ObjectId) -> PageGeom {
+pub(crate) fn geometry(doc: &Document, page: ObjectId) -> PageGeom {
     let page = doc.get_dictionary(page).ok();
     let area = |key: &[u8]| -> Option<Rect> {
         let values = page?.get_deref(key, doc).and_then(Object::as_array).ok()?;
@@ -516,6 +595,10 @@ fn scan_stream(doc: &mut Document, image: DynamicImage) -> Result<Stream> {
 }
 
 /// Réunit des PDF déjà en mémoire, dans l'ordre.
+pub fn load(bytes: &[u8]) -> Result<Document> {
+    Ok(Document::load_mem(bytes)?)
+}
+
 pub fn join(parts: &[Vec<u8>]) -> Result<Vec<u8>> {
     let (first, rest) = parts.split_first().context("aucune page")?;
     let mut doc = Document::load_mem(first)?;

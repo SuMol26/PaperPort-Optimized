@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **45 faites, 24 en partie, 64 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **71 faites, 20 en partie, 42 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -25,7 +25,7 @@ pour les options absentes de l'édition SE.
 | Grandes icônes, petites icônes, liste simple | ⬜ |  |
 | Tri par date de création | ⬜ |  |
 | Colonnes au choix en mode Détails (résolution, profondeur…) | ⬜ |  |
-| Sélection au cadre à la souris, tout désélectionner | 🟡 | Tout désélectionner ; pas encore le cadre |
+| Sélection au cadre à la souris, tout désélectionner | ✅ |  |
 | Navigateur de pages sur la vignette d'un document de plusieurs pages | ⬜ |  |
 | Actualiser ou enregistrer une vignette | ⬜ |  |
 | Raccourcis clavier personnalisables, et reprise de ceux de PaperPort | ⬜ |  |
@@ -41,13 +41,13 @@ pour les options absentes de l'édition SE.
 | Créer un dossier | ✅ |  |
 | Reprise automatique des dossiers affichés dans PaperPort | ✅ | Même nom, même ordre |
 | Déplacer un document vers un dossier, par glisser-déposer | ✅ |  |
-| Renommer | 🟡 | Sous-dossiers ; le nom affiché d'un dossier de premier niveau vient de PaperPort |
+| Renommer | ✅ | Le nom affiché d'un dossier principal change sans toucher au disque |
 | Couleurs | 🟡 | Celles des sous-dossiers viennent de PaperPort ; 6 couleurs au choix pour ceux de premier niveau, PaperPort en propose 28 |
 | Gestionnaire de dossiers : ajouter, retirer, changer l'ordre | ✅ |  |
-| Copier, déplacer, supprimer un dossier entier | ⬜ |  |
-| Propriétés, partage et sécurité Windows | ⬜ |  |
-| Notes de dossier appliquées aux nouveaux documents | ⬜ |  |
-| Dossier de démarrage au choix | ⬜ |  |
+| Copier, déplacer, supprimer un dossier entier | ✅ | Supprimé, il va à la corbeille de Windows |
+| Propriétés, partage et sécurité Windows | ✅ | La fenêtre de Windows |
+| Notes de dossier appliquées aux nouveaux documents | ✅ | PDF importés ou numérisés |
+| Dossier de démarrage au choix | ✅ |  |
 | Créer des dossiers depuis un fichier texte | ⬜ | Édition Professional |
 | Dossiers et messageries surveillés (DesktopDelivery) | ⬜ | Édition Professional |
 
@@ -62,18 +62,18 @@ pour les options absentes de l'édition SE.
 | Annuler, sur 50 opérations | ✅ |  |
 | Convertir une image en PDF | ✅ |  |
 | Reproduire | 🟡 | L'objet entier ; la page seule passe par « Extraire » |
-| Propriétés | 🟡 | Titre, auteur, sujet, mots-clés d'un PDF ; pas les autres formats ni les propriétés personnalisées |
+| Propriétés | 🟡 | Titre, auteur, sujet, mots-clés et propriétés personnalisées d'un PDF ; pas les autres formats |
 | Aperçu des autres documents (Word, Excel, PowerPoint, LibreOffice, vidéos…) | ✅ | Celui de Windows ou du fichier, sinon une première page approchée |
 | Formats lus | 🟡 | PDF, JPEG, PNG, TIFF, BMP, GIF, WebP ; il manque PCX, DCX et MAX |
-| Rétablir (Ctrl+Y) | ⬜ |  |
-| Copier, couper, coller des documents | 🟡 | Entre dossiers de Liasse ; pas encore avec l'Explorateur |
+| Rétablir (Ctrl+Y) | ✅ |  |
+| Copier, couper, coller des documents | ✅ | Entre dossiers de Liasse, et avec l'Explorateur |
 | Ouvrir avec un programme au choix | ✅ |  |
-| Enregistrer sous : autre format, couleur, résolution, qualité | ⬜ |  |
-| Variantes TIFF : Groupe 4, LZW, plusieurs pages | ⬜ |  |
-| Nom automatique des documents importés (date, suffixe) | ⬜ |  |
+| Enregistrer sous : autre format, couleur, résolution, qualité | ✅ | PDF, JPEG, PNG, TIFF, BMP |
+| Variantes TIFF : Groupe 4, LZW, plusieurs pages | 🟡 | LZW et plusieurs pages ; pas le Groupe 4 |
+| Nom automatique des documents importés (date, suffixe) | ✅ | Date du jour ajoutée, au choix |
 | Papier peint Windows | ⬜ |  |
 | Conversion des fichiers MAX | ⬜ | Format fermé, faisabilité à étudier |
-| Vérification des dossiers et des PDF abîmés | ⬜ |  |
+| Vérification des dossiers et des PDF abîmés | ✅ | « Réparer un PDF » |
 
 ## Piles et pages
 
@@ -82,15 +82,15 @@ pour les options absentes de l'édition SE.
 | Empiler et défaire la pile | ✅ |  |
 | Réordonner les pages par glisser-déposer | ✅ |  |
 | Insérer, extraire, supprimer, tourner | ✅ |  |
-| Rotation | 🟡 | 90° à gauche et à droite, 180° ; pas de choix pages paires ou impaires |
-| Combiner quatre pages par page, ou à la taille d'origine | ⬜ |  |
-| Planche de vignettes | ⬜ |  |
-| Garder les originaux après l'empilage | ⬜ | Liasse les met à la corbeille |
-| Insérer un document à la page affichée, par glisser-déposer | ⬜ |  |
-| Copier et coller des pages | ⬜ |  |
+| Rotation | ✅ | Toutes les pages, paires ou impaires avec « Choisir » |
+| Combiner quatre pages par page, ou à la taille d'origine | ✅ | Crée un nouveau PDF, sans les annotations |
+| Planche de vignettes | ✅ | Vingt pages par feuille |
+| Garder les originaux après l'empilage | ✅ | Réglage dans les options |
+| Insérer un document à la page affichée, par glisser-déposer | ✅ |  |
+| Copier et coller des pages | ✅ |  |
 | Recadrer les pages d'un PDF | ✅ |  |
-| Numéroter les pages | ⬜ |  |
-| PDF vide, au format choisi | ⬜ |  |
+| Numéroter les pages | ✅ |  |
+| PDF vide, au format choisi | ✅ |  |
 
 ## Visionneuse
 
@@ -145,14 +145,14 @@ pour les options absentes de l'édition SE.
 |---|---|---|
 | Choix du scanner (TWAIN, WIA, ISIS) et assistant de test | 🟡 | WIA, celui que Windows fournit ; pas encore essayé avec un vrai scanner |
 | Numériser maintenant, assistant de capture, recto verso | 🟡 | Pas encore essayé avec un vrai scanner |
-| Cinq profils fournis et leurs réglages | 🟡 | Quatre ; le PDF avec recherche attend l'OCR |
-| Créer et supprimer des profils | ⬜ | Grisé dans l'édition SE |
-| Mode, résolution, taille, orientation, filtre, luminosité, contraste | 🟡 | Pas l'orientation ni les filtres |
-| Nom automatique : préfixe, suffixe, séparateur, aperçu | ⬜ |  |
-| Une page par fichier, page blanche comme séparateur, pages blanches retirées | ⬜ |  |
-| Sortie vers image, PDF, Word, Excel ou texte | ⬜ |  |
-| Boutons physiques du scanner, appareils photo | ⬜ |  |
-| ScanDirect, numérisation sans ouvrir le bureau | ⬜ |  |
+| Cinq profils fournis et leurs réglages | ✅ |  |
+| Créer et supprimer des profils | ✅ |  |
+| Mode, résolution, taille, orientation, filtre, luminosité, contraste | 🟡 | Pas les filtres de couleur |
+| Nom automatique : préfixe, suffixe, séparateur, aperçu | ✅ | Préfixe, date, heure, aperçu ; ou nom proposé d'après le texte |
+| Une page par fichier, page blanche comme séparateur, pages blanches retirées | ✅ |  |
+| Sortie vers image, PDF, Word, Excel ou texte | 🟡 | PDF ; les autres formats par « Enregistrer sous » |
+| Boutons physiques du scanner, appareils photo | 🟡 | Bouton relié par Windows, pas encore essayé sur un vrai scanner ; pas les appareils photo |
+| ScanDirect, numérisation sans ouvrir le bureau | ✅ | Raccourci « Numériser » |
 
 ## Retouche d'image (outils SET)
 
@@ -175,8 +175,8 @@ pour les options absentes de l'édition SE.
 | Option | État | Remarque |
 |---|---|---|
 | Copier ou afficher le texte d'une image | ✅ | Par la reconnaissance de texte de Windows, sur l'ordinateur |
-| PDF image avec recherches | 🟡 | Trouvé et surligné dans Liasse ; le texte n'est pas écrit dans le PDF |
-| Choix de la langue (environ 120) | 🟡 | Celle de Windows ; pas de choix dans Liasse |
+| PDF image avec recherches | ✅ | À la numérisation, ou « Écrire le texte lu » |
+| Choix de la langue (environ 120) | ✅ | Parmi celles installées dans Windows |
 | Sortie Word, Excel, RTF, HTML, WordPerfect, texte, CSV | ⬜ |  |
 | Compression MRC | ⬜ | Grisé dans l'édition SE |
 

@@ -1,22 +1,36 @@
 //! Fenêtres de saisie.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use egui::{Id, Key, Modal, RichText, TextureHandle};
 use egui_phosphor::regular as ph;
 use image::RgbImage;
+use liasse_core::compose::{A4, Corner, Numbering};
+use liasse_core::export::{Export, Format, Ink};
+use liasse_core::library;
 use liasse_core::pages::Info;
 use liasse_core::retouch::{self, Adjust, Op};
 
 use crate::app::{App, SCALES};
 use crate::command::Command;
-use crate::settings::ThemeChoice;
+use crate::settings::{Profile, ThemeChoice};
 use crate::theme;
+
+/// Langues que Windows sait lire, demandées une seule fois.
+static LANGUAGES: OnceLock<Vec<(String, String)>> = OnceLock::new();
 
 pub enum Dialog {
     NewFolder { parent: PathBuf, name: String },
     Rename { path: PathBuf, name: String },
-    Properties { path: PathBuf, info: Option<Info> },
+    Properties { path: PathBuf, info: Option<Info>, custom: Option<Vec<(String, String)>> },
+    /// Nom affiché d'un dossier principal. Le dossier du disque garde le sien.
+    RenameRoot { path: PathBuf, name: String },
+    FolderNotes { folder: PathBuf, info: Info },
+    DeleteFolder { path: PathBuf },
+    /// Réglages de numérisation à garder.
+    SaveProfile { name: String },
+    SaveAs { paths: Vec<PathBuf>, export: Export },
     /// Texte d'une note ou d'un cadre, avant de le poser.
     AnnotationText { target: TextTarget, text: String },
     About,
@@ -28,7 +42,12 @@ pub enum Dialog {
     Capture,
     Resize { paths: Vec<PathBuf>, percent: f32 },
     Adjust(Box<Adjusting>),
+    Number { path: PathBuf, pages: Vec<usize>, numbering: Numbering },
+    BlankPdf { folder: PathBuf, name: String, size: usize, turned: bool, count: usize },
 }
+
+const SIZES: [(&str, [f32; 2]); 4] =
+    [("A4", A4), ("A5", [420.0, 595.0]), ("A3", [842.0, 1191.0]), ("Lettre", [612.0, 792.0])];
 
 /// Réglages d'une page, avec leur aperçu.
 pub struct Adjusting {
@@ -155,13 +174,16 @@ impl App {
         ui.label("Retirer un dossier de cette liste ne supprime rien du disque.");
         ui.add_space(6.0);
         let last = self.settings.roots.len().saturating_sub(1);
-        let (mut up, mut remove) = (None, None);
+        let (mut up, mut remove, mut rename) = (None, None, None);
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             for (i, root) in self.settings.roots.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Retirer").clicked() {
                             remove = Some(i);
+                        }
+                        if ui.button("Renommer").clicked() {
+                            rename = Some(Dialog::RenameRoot { path: root.path.clone(), name: root.label() });
                         }
                         if ui.add_enabled(i < last, egui::Button::new(ph::CARET_DOWN)).on_hover_text("Vers le bas").clicked() {
                             up = Some(i + 1);
@@ -182,6 +204,10 @@ impl App {
         }
         if let Some(i) = remove {
             self.remove_root(i);
+        }
+        if rename.is_some() {
+            self.dialog = rename;
+            return Outcome::Cancel;
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -225,6 +251,26 @@ impl App {
         ui.add(egui::Slider::new(&mut self.settings.thumb_size, 90.0..=320.0).show_value(false));
         ui.add_space(6.0);
         ui.checkbox(&mut self.settings.scan_assistant, "Après une numérisation, demander un nom et d'autres pages");
+        ui.checkbox(&mut self.settings.keep_originals, "Garder les originaux après avoir combiné ou séparé des documents");
+        ui.checkbox(&mut self.settings.date_imports, "Ajouter la date du jour au nom des documents importés");
+        let languages = LANGUAGES.get_or_init(liasse_devices::ocr::languages);
+        if languages.len() > 1 {
+            let chosen = languages.iter().find(|(tag, _)| *tag == self.settings.ocr_language);
+            ui.horizontal(|ui| {
+                let label = ui.label("Langue des scans");
+                let list = egui::ComboBox::from_id_salt("langue").selected_text(chosen.map_or("Celle de Windows", |(_, name)| name));
+                list.show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.settings.ocr_language, String::new(), "Celle de Windows");
+                    for (tag, name) in languages {
+                        ui.selectable_value(&mut self.settings.ocr_language, tag.clone(), name);
+                    }
+                })
+                .response
+                .labelled_by(label.id)
+                .on_hover_text("Pour la recherche, au prochain lancement de Liasse.");
+            });
+            liasse_devices::set_ocr_language(&self.settings.ocr_language);
+        }
         ui.checkbox(&mut self.settings.look_for_updates, "À chaque lancement, chercher une nouvelle version sur GitHub");
         ui.add_space(6.0);
         if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
@@ -234,7 +280,21 @@ impl App {
         match dialog {
             Dialog::NewFolder { parent, name } => self.create_folder(parent, name),
             Dialog::Rename { path, name } => self.rename(path, name),
-            Dialog::Properties { path, info: Some(info) } => self.set_properties(path, info),
+            Dialog::Properties { path, info: Some(info), custom } => self.set_properties(path, Info { custom, ..info }),
+            Dialog::RenameRoot { path, name } => {
+                if let Some(root) = self.settings.roots.iter_mut().find(|r| r.path == path) {
+                    root.name = name.trim().to_owned();
+                }
+            }
+            Dialog::FolderNotes { folder, info } => self.settings.set_notes(folder, info),
+            Dialog::DeleteFolder { path } => self.delete_folder(path),
+            Dialog::SaveProfile { name } => {
+                let settings = &mut self.settings;
+                let profile = Profile { name: name.trim().to_owned(), scan: settings.scan, finish: settings.finish };
+                settings.profiles.retain(|p| p.name != profile.name);
+                settings.profiles.push(profile);
+            }
+            Dialog::SaveAs { paths, export } => self.choose_place(paths, export),
             Dialog::AnnotationText { target, text } => self.add_text_annotation(target, text),
             Dialog::Resize { paths, percent } => {
                 let pages = self.viewer.as_ref().map(|v| v.chosen_pages());
@@ -244,6 +304,11 @@ impl App {
                 let ops = adjusting.ops();
                 let pages = (!adjusting.all).then_some(adjusting.pages);
                 self.retouch(vec![adjusting.path], pages, "Régler", ops);
+            }
+            Dialog::Number { path, pages, numbering } => self.number_pages(path, pages, numbering),
+            Dialog::BlankPdf { folder, name, size, turned, count } => {
+                let [w, h] = SIZES[size].1;
+                self.blank_pdf(folder, name, if turned { [h, w] } else { [w, h] }, count);
             }
             Dialog::PageNumber { number } => {
                 if let (Some(viewer), Ok(number)) = (&mut self.viewer, number.trim().parse::<usize>()) {
@@ -259,7 +324,7 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
     match dialog {
         Dialog::NewFolder { name, .. } => one_line(ui, "Nouveau dossier", "Nom du dossier", name, "Créer"),
         Dialog::Rename { name, .. } => one_line(ui, "Renommer", "Nouveau nom", name, "Renommer"),
-        Dialog::Properties { info, .. } => {
+        Dialog::Properties { info, custom, .. } => {
             ui.heading("Propriétés");
             let Some(info) = info else {
                 ui.horizontal(|ui| {
@@ -268,19 +333,73 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
                 });
                 return if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay };
             };
-            egui::Grid::new("proprietes").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                for (label, value) in [
-                    ("Titre", &mut info.title),
-                    ("Auteur", &mut info.author),
-                    ("Sujet", &mut info.subject),
-                    ("Mots-clés", &mut info.keywords),
-                ] {
-                    let label = ui.label(label);
-                    ui.add(egui::TextEdit::singleline(value).desired_width(280.0)).labelled_by(label.id);
-                    ui.end_row();
+            info_fields(ui, info);
+            if let Some(custom) = custom {
+                let mut removed = None;
+                for (i, (name, value)) in custom.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        let edit = ui.add(egui::TextEdit::singleline(name).hint_text("Nom").desired_width(100.0));
+                        edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Nom de la propriété"));
+                        let edit = ui.add(egui::TextEdit::singleline(value).hint_text("Valeur").desired_width(200.0));
+                        edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Valeur de la propriété"));
+                        if ui.button(ph::X).on_hover_text("Retirer cette propriété").clicked() {
+                            removed = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = removed {
+                    custom.remove(i);
+                }
+                if ui.button("Ajouter une propriété").clicked() {
+                    custom.push(Default::default());
+                }
+            }
+            buttons(ui, "Enregistrer", true)
+        }
+        Dialog::RenameRoot { name, .. } => one_line(ui, "Renommer le dossier affiché", "Nom affiché ici. Le dossier du disque garde le sien.", name, "Renommer"),
+        Dialog::SaveProfile { name } => one_line(ui, "Garder ce profil", "Nom du profil", name, "Garder"),
+        Dialog::FolderNotes { folder, info } => {
+            ui.heading(format!("Notes de « {} »", library::name_of(folder)));
+            ui.label("Données à chaque PDF importé ou numérisé dans ce dossier, sauf s'il a déjà les siennes.");
+            info_fields(ui, info);
+            buttons(ui, "Enregistrer", true)
+        }
+        Dialog::DeleteFolder { path } => {
+            ui.heading("Supprimer le dossier");
+            ui.label(format!("« {} » et tout ce qu'il contient iront à la corbeille de Windows.", library::name_of(path)));
+            buttons(ui, "Supprimer", true)
+        }
+        Dialog::SaveAs { paths, export } => {
+            ui.heading(if paths.len() > 1 { format!("Enregistrer {} documents sous", paths.len()) } else { "Enregistrer sous".into() });
+            ui.label("Format");
+            ui.horizontal(|ui| {
+                for (format, name) in [(Format::Pdf, "PDF"), (Format::Jpeg, "JPEG"), (Format::Png, "PNG"), (Format::Tiff, "TIFF"), (Format::Bmp, "BMP")] {
+                    ui.selectable_value(&mut export.format, format, name);
                 }
             });
-            buttons(ui, "Enregistrer", true)
+            ui.label("Couleurs");
+            ui.horizontal(|ui| {
+                for (ink, name) in [(Ink::Same, "Sans changement"), (Ink::Gray, "Niveaux de gris"), (Ink::BlackAndWhite, "Noir et blanc")] {
+                    ui.selectable_value(&mut export.ink, ink, name);
+                }
+            });
+            if export.format != Format::Pdf || export.ink != Ink::Same {
+                ui.label("Points par pouce, pour les PDF");
+                ui.horizontal(|ui| {
+                    for resolution in [100, 150, 200, 300, 600] {
+                        ui.selectable_value(&mut export.resolution, resolution, resolution.to_string());
+                    }
+                });
+            }
+            if export.format == Format::Jpeg {
+                slider(ui, "Qualité", egui::Slider::new(&mut export.quality, 30..=100));
+            }
+            if !export.format.holds_pages() {
+                ui.label("Un document de plusieurs pages donne un fichier par page.");
+            } else if export.format == Format::Pdf && export.ink != Ink::Same {
+                ui.label("Chaque page deviendra une image : son texte ne pourra plus être copié.");
+            }
+            buttons(ui, "Choisir l'emplacement…", true)
         }
         Dialog::AnnotationText { target, text } => {
             ui.heading(match target {
@@ -301,6 +420,48 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             buttons(ui, "Appliquer", (*percent - 100.0).abs() > 0.5)
         }
         Dialog::Adjust(adjusting) => adjusting.show(ui),
+        Dialog::Number { pages, numbering, .. } => {
+            ui.heading(if pages.len() > 1 { format!("Numéroter {} pages", pages.len()) } else { "Numéroter la page".into() });
+            ui.label("Place du numéro");
+            for row in [
+                [(Corner::TopLeft, "En haut à gauche"), (Corner::TopCenter, "En haut"), (Corner::TopRight, "En haut à droite")],
+                [(Corner::BottomLeft, "En bas à gauche"), (Corner::BottomCenter, "En bas"), (Corner::BottomRight, "En bas à droite")],
+            ] {
+                ui.horizontal(|ui| {
+                    for (corner, name) in row {
+                        ui.selectable_value(&mut numbering.corner, corner, name);
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                let label = ui.label("Premier numéro");
+                ui.add(egui::DragValue::new(&mut numbering.first).range(0..=99_999)).labelled_by(label.id);
+            });
+            ui.horizontal(|ui| {
+                let label = ui.label("Texte avant le numéro");
+                ui.add(egui::TextEdit::singleline(&mut numbering.before).hint_text("ex. : Page ").desired_width(140.0)).labelled_by(label.id);
+            });
+            slider(ui, "Taille", egui::Slider::new(&mut numbering.size, 7.0..=30.0).fixed_decimals(0));
+            ui.checkbox(&mut numbering.total, "Ajouter le nombre de pages (3 / 12)");
+            buttons(ui, "Numéroter", true)
+        }
+        Dialog::BlankPdf { name, size, turned, count, .. } => {
+            ui.heading("PDF vide");
+            let label = ui.label("Nom du document");
+            ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY)).labelled_by(label.id);
+            ui.label("Format");
+            ui.horizontal(|ui| {
+                for (i, (label, _)) in SIZES.iter().enumerate() {
+                    ui.selectable_value(size, i, *label);
+                }
+            });
+            ui.checkbox(turned, "En largeur");
+            ui.horizontal(|ui| {
+                let label = ui.label("Nombre de pages");
+                ui.add(egui::DragValue::new(count).range(1..=500)).labelled_by(label.id);
+            });
+            buttons(ui, "Créer", !name.trim().is_empty())
+        }
         // Traités par `App`, qui agit tout de suite.
         Dialog::Folders | Dialog::Options | Dialog::Capture => Outcome::Cancel,
         Dialog::About => {
@@ -329,6 +490,21 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
         }
     }
+}
+
+fn info_fields(ui: &mut egui::Ui, info: &mut Info) {
+    egui::Grid::new("proprietes").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        for (label, value) in [
+            ("Titre", &mut info.title),
+            ("Auteur", &mut info.author),
+            ("Sujet", &mut info.subject),
+            ("Mots-clés", &mut info.keywords),
+        ] {
+            let label = ui.label(label);
+            ui.add(egui::TextEdit::singleline(value).desired_width(280.0)).labelled_by(label.id);
+            ui.end_row();
+        }
+    });
 }
 
 fn one_line(ui: &mut egui::Ui, title: &str, label: &str, value: &mut String, action: &str) -> Outcome {

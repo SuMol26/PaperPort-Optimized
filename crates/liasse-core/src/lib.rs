@@ -2,21 +2,26 @@
 //!
 //! - [`library`] : dossiers et fichiers, avec annulation des opérations ;
 //! - [`pages`] : empiler, séparer, tourner, déplacer des pages PDF ;
+//! - [`compose`] : numéros de page, plusieurs pages par feuille, page vide ;
+//! - [`export`] : autres formats, couleurs et résolutions ;
 //! - [`retouch`] : redresser, nettoyer, éclaircir une page numérisée ;
 //! - [`annot`] : annotations PDF standard ;
 //! - [`engine`] : rendu en arrière-plan, vignettes et indexation ;
 //! - [`index`] : recherche plein texte.
 
 pub mod annot;
+pub mod compose;
 pub mod engine;
+pub mod export;
 pub mod geom;
 pub mod images;
 pub mod index;
 pub mod library;
+pub mod naming;
 pub mod pages;
 pub mod pdfium;
 mod preview;
 pub mod retouch;
 pub mod thumbs;
 pub mod update;
-mod words;
+pub mod words;
