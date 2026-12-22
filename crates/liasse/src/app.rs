@@ -14,11 +14,12 @@ use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
 use liasse_core::index::{Hit, Matching};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
 use liasse_core::pages::{self, Info};
+use liasse_core::retouch::Op;
 use liasse_devices::{PaperPortFolder, paperport};
 
 use crate::command::{Command, DESKTOP_TABS, Entry, MAIN_MENU, Tab, TabSpec, VIEWER_MENU, VIEWER_QUICK, VIEWER_TABS};
 use crate::desktop::Desktop;
-use crate::dialog::{Dialog, TextTarget};
+use crate::dialog::{Adjusting, Dialog, TextTarget};
 use crate::scan::{Listing, Request, Scanner};
 use crate::devices::{Capture, News, Scanners};
 use crate::settings::{Pane, QUICK, Root, Settings, SortBy, ThemeChoice, ViewMode, paperport_folder};
@@ -87,6 +88,8 @@ enum Picked {
     Insert(PathBuf, usize, PathBuf),
     CopyTo(Vec<PathBuf>, PathBuf),
     MoveTo(Vec<PathBuf>, PathBuf),
+    /// Page réduite, pour l'aperçu des réglages.
+    Sample(image::RgbImage),
 }
 
 /// Documents copiés ou coupés, à coller dans un autre dossier.
@@ -425,7 +428,7 @@ impl App {
             Stack => targets.len() > 1 && kinds.iter().all(|k| k.viewable()),
             Unstack => settled && one_pdf,
             ToPdf => !kinds.is_empty() && kinds.iter().all(|&k| k == Kind::Image),
-            RotateLeft | RotateRight | Rotate180 => (settled && editable) || (self.viewer.is_none() && one_pdf),
+            RotateLeft | RotateRight | Rotate180 => settled && one && kinds[0].viewable() && (viewer.is_some() || self.viewer.is_none()),
             Back | Close => self.viewer.is_some(),
             PreviousPage | NextPage | ZoomIn | ZoomOut | FitWidth | FitHeight | FitPage | ActualSize | GoToPage
             | FirstPage | LastPage | PageNumber => viewer.is_some(),
@@ -435,6 +438,12 @@ impl App {
             ToolHand => viewer.is_some(),
             ToolHighlight | ToolPencil | ToolLine | ToolArrow | ToolRectangle | ToolTextBox
             | ToolNote | ToolStamp => editable,
+            Retouch | Enhance | Straighten | CleanEdges | FillHoles | Despeckle | TrimMargins | Sharpen | Grayscale
+            | BlackWhite | InvertColors | Resize => {
+                settled && !targets.is_empty() && kinds.iter().all(|k| k.viewable())
+            }
+            ToolCrop | ToolErase | ToolKeep | Adjust => settled && viewer.is_some(),
+            Colors => viewer.is_some(),
             DeleteAnnotation => viewer.is_some_and(|v| v.selected_annotation.is_some()),
         }
     }
@@ -656,11 +665,16 @@ impl App {
                 Ok(Done { select, message: Some("PDF créé à côté de l'image.".into()), ..Default::default() })
             }),
             RotateLeft | RotateRight | Rotate180 => {
-                let degrees = match command {
+                let degrees: i64 = match command {
                     RotateLeft => -90,
                     RotateRight => 90,
                     _ => 180,
                 };
+                if Kind::of(&targets[0]) == Kind::Image {
+                    let turns = (degrees.rem_euclid(360) / 90) as u8;
+                    self.retouch(targets, None, "Tourner", vec![Op::Quarter(turns)]);
+                    return;
+                }
                 let chosen = self.viewer.as_ref().map(Viewer::chosen_pages);
                 self.edit_pages(targets[0].clone(), "Tourner", move |path| {
                     let pages = match chosen {
@@ -723,6 +737,25 @@ impl App {
                 });
             }
             DeleteAnnotation => self.delete_annotation(),
+            Enhance | Straighten | CleanEdges | FillHoles | Despeckle | TrimMargins | Sharpen | Grayscale | BlackWhite
+            | InvertColors => {
+                let op = match command {
+                    Enhance => Op::Enhance,
+                    Straighten => Op::Straighten,
+                    CleanEdges => Op::CleanEdges,
+                    FillHoles => Op::FillHoles,
+                    Despeckle => Op::Despeckle,
+                    TrimMargins => Op::TrimMargins,
+                    Sharpen => Op::Sharpen,
+                    Grayscale => Op::Gray,
+                    BlackWhite => Op::BlackAndWhite,
+                    _ => Op::Invert,
+                };
+                let chosen = self.viewer.as_ref().map(Viewer::chosen_pages);
+                self.retouch(targets, chosen, command.spec().label, vec![op]);
+            }
+            Resize => self.dialog = Some(Dialog::Resize { paths: targets, percent: 50.0 }),
+            Adjust => self.open_adjust(),
             _ => {
                 if let Some(viewer) = &mut self.viewer {
                     match command {
@@ -754,6 +787,47 @@ impl App {
         viewer.selected = (0..count).filter(|&i| moved.contains(&order[i])).collect();
         let path = viewer.path.clone();
         self.edit_pages(path, "Déplacer des pages", move |path| pages::reorder(path, &order));
+    }
+
+    /// Retouche les pages choisies d'un document, ou toutes celles de plusieurs.
+    pub fn retouch(&mut self, paths: Vec<PathBuf>, pages: Option<Vec<usize>>, label: &'static str, ops: Vec<Op>) {
+        let engine = self.engine.clone();
+        self.run(label, paths.clone(), move |history| {
+            let mut refused = None;
+            let mut done = Vec::new();
+            for path in &paths {
+                let made = if Kind::of(path) == Kind::Image {
+                    pages::retouch_image(path, &ops)
+                } else {
+                    let stamp = Stamp::of(path)?;
+                    pages::retouch(path, pages.as_deref(), &ops, |page, width| engine.render_bare(path, stamp, page, width))
+                };
+                // Le rendu a rouvert le document : Windows refuserait de le remplacer.
+                engine.release(path);
+                match made {
+                    Ok(bytes) => done.push((path.as_path(), bytes)),
+                    Err(e) => refused = Some(e),
+                }
+            }
+            if let Some(e) = refused {
+                if done.is_empty() {
+                    return Err(e);
+                }
+                history.replace_all(label, &done)?;
+                let message = format!("{} documents retouchés sur {}. Les autres ne sont pas des scans.", done.len(), paths.len());
+                return Ok(Done { select: paths, message: Some(message), ..Default::default() });
+            }
+            history.replace_all(label, &done)?;
+            Ok(Done { select: paths, ..Default::default() })
+        });
+    }
+
+    fn open_adjust(&mut self) {
+        let Some(viewer) = &self.viewer else { return };
+        let (path, stamp, pages) = (viewer.path.clone(), viewer.stamp, viewer.chosen_pages());
+        let (engine, page) = (self.engine.clone(), viewer.current);
+        self.dialog = Some(Dialog::Adjust(Box::new(Adjusting::new(path.clone(), pages))));
+        self.pick(move || Some(Picked::Sample(engine.render_bare(&path, stamp, page, 460).ok()?)));
     }
 
     fn edit_pages(
@@ -1046,6 +1120,12 @@ impl App {
                     match picked {
                         Picked::Import(folder, files) | Picked::CopyTo(files, folder) => self.import(files, folder),
                         Picked::MoveTo(files, folder) => self.move_items(files, folder),
+                        Picked::Sample(image) => {
+                            let window = self.windows.iter_mut().find(|w| w.id == window);
+                            if let Some(Dialog::Adjust(adjusting)) = window.and_then(|w| w.dialog.as_mut()) {
+                                adjusting.sample = Some(image);
+                            }
+                        }
                         Picked::Root(path) => self.add_root(path),
                         Picked::Insert(path, at, file) => {
                             self.edit_pages(path, "Insérer des pages", move |path| pages::insert_file(path, &file, at));

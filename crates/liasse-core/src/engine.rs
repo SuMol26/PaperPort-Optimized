@@ -96,7 +96,7 @@ enum Job {
     /// Première page approchée d'un document de bureautique.
     Preview { key: ThumbKey, pdf: Vec<u8> },
     Sizes { path: PathBuf, stamp: Stamp, reply: Sender<Result<Vec<[f32; 2]>>> },
-    Render { path: PathBuf, stamp: Stamp, page: usize, width: u32, reply: Sender<Result<RgbaImage>> },
+    Render { path: PathBuf, stamp: Stamp, page: usize, width: u32, notes: bool, reply: Sender<Result<RgbaImage>> },
 }
 
 struct Find {
@@ -265,9 +265,10 @@ impl Engine {
                     }
                 }
                 let left = stale.len();
+                // Annoncé avant de commencer : sinon « 0 à lire » pourrait arriver en premier.
+                s.send(Event::Indexing { left });
                 s.lock().index = stale.into();
                 s.wake.notify_all();
-                s.send(Event::Indexing { left });
                 // Une très grande arborescence ne doit pas occuper le disque sans arrêt.
                 let pause = std::time::Instant::now() + (start.elapsed() * 4).min(std::time::Duration::from_secs(60));
                 if start.elapsed().as_millis() > 500 {
@@ -357,6 +358,15 @@ impl Engine {
 
     /// Page prête à imprimer, large de `width` pixels au plus. Attend aussi la réponse.
     pub fn render(&self, path: &Path, stamp: Stamp, page: usize, width: u32) -> Result<RgbImage> {
+        self.draw(path, stamp, page, width, true)
+    }
+
+    /// La même, sans ses annotations.
+    pub fn render_bare(&self, path: &Path, stamp: Stamp, page: usize, width: u32) -> Result<RgbImage> {
+        self.draw(path, stamp, page, width, false)
+    }
+
+    fn draw(&self, path: &Path, stamp: Stamp, page: usize, width: u32, notes: bool) -> Result<RgbImage> {
         if Kind::of(path) == Kind::Image {
             return guard(|| {
                 let image = flatten_alpha(images::load(path, page)?);
@@ -369,7 +379,7 @@ impl Engine {
             });
         }
         let (reply, answer) = crossbeam_channel::bounded(1);
-        self.job(Job::Render { path: path.into(), stamp, page, width, reply });
+        self.job(Job::Render { path: path.into(), stamp, page, width, notes, reply });
         Ok(DynamicImage::from(answer.recv()??).into_rgb8())
     }
 
@@ -778,14 +788,8 @@ impl PdfWorker {
                 let text = guard(|| {
                     let page = self.document(&path, stamp)?.pages().get(page as PdfPageIndex)?;
                     let text = page.text()?;
-                    let area = match area {
-                        Some(area) => Some(geometry(&page)?.rect_to_pdf(area)),
-                        None => None,
-                    };
-                    Ok(match area {
-                        Some(area) => text.inside_rect(PdfRect::new_from_values(area.y0, area.x0, area.y1, area.x1)),
-                        None => text.all(),
-                    })
+                    let geom = geometry(&page)?;
+                    Ok(text_inside(&text, area.map_or(geom.bounds, |area| geom.rect_to_pdf(area))))
                 });
                 let text = text.unwrap_or_default();
                 self.shared.send(Event::Text { text: if text.trim().is_empty() { read } else { text } });
@@ -804,10 +808,11 @@ impl PdfWorker {
                 });
                 let _ = reply.send(sizes);
             }
-            Job::Render { path, stamp, page, width, reply } => {
+            Job::Render { path, stamp, page, width, notes, reply } => {
                 let image = guard(|| {
                     let page = self.document(&path, stamp)?.pages().get(page as PdfPageIndex)?;
-                    render(&page, PdfRenderConfig::new().set_target_width(width as Pixels))
+                    let config = PdfRenderConfig::new().set_target_width(width as Pixels);
+                    render(&page, config.render_annotations(notes))
                 });
                 let _ = reply.send(image);
             }
@@ -976,7 +981,7 @@ impl PdfWorker {
         if current.next < current.record.pages as usize && current.record.body.len() < MAX_TEXT {
             let _ = guard(|| {
                 let page = current.doc.pages().get(current.next as PdfPageIndex)?;
-                let text = page.text()?.all();
+                let text = text_inside(&page.text()?, geometry(&page)?.bounds);
                 if text.chars().filter(|c| c.is_alphanumeric()).take(FEW_LETTERS).count() < FEW_LETTERS
                     && page.objects().iter().any(|o| {
                         matches!(o.object_type(), PdfPageObjectType::Image | PdfPageObjectType::XObjectForm)
@@ -1060,6 +1065,11 @@ fn render(page: &PdfPage, config: PdfRenderConfig) -> Result<RgbaImage> {
     let bitmap = page.render_with_config(&config)?;
     RgbaImage::from_raw(bitmap.width() as u32, bitmap.height() as u32, bitmap.as_rgba_bytes())
         .context("rendu incomplet")
+}
+
+/// `PdfPageText::all` suppose que la page commence en (0, 0) : faux dès qu'elle est recadrée.
+fn text_inside(text: &PdfPageText, area: Rect) -> String {
+    text.inside_rect(PdfRect::new_from_values(area.y0, area.x0, area.y1, area.x1))
 }
 
 fn rect(r: &PdfRect) -> Rect {

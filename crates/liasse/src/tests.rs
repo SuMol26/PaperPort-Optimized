@@ -476,3 +476,24 @@ fn partial_painting_gives_the_same_picture() {
         image::RgbImage::from_raw(SIZE.0 as u32, SIZE.1 as u32, pixels).unwrap().save(path).unwrap();
     }
 }
+
+#[test]
+fn a_scan_is_retouched_from_its_window_and_undone() {
+    let mut s = Session::start();
+    let path = s.docs.join("scan.png");
+    image::RgbImage::from_pixel(600, 800, image::Rgb([200, 190, 170])).save(&path).unwrap();
+    s.app_mut().execute(&Context::default(), crate::command::Command::Refresh);
+    s.until("le scan", |s| s.ui.query_by_label("scan").is_some());
+    s.open("scan");
+    let color = |path: &Path| image::open(path).unwrap().into_rgb8().get_pixel(300, 400).0;
+    s.click("Retouche");
+    s.click("Améliorer");
+    s.idle();
+    assert_eq!(color(&path), [255; 3]);
+    s.click("Réglages");
+    s.click("Annuler");
+    s.click("Édition");
+    s.click("Annuler");
+    s.idle();
+    assert_eq!(color(&path), [200, 190, 170]);
+}

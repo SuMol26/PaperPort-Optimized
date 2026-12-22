@@ -62,6 +62,18 @@ pub fn page_sizes(path: &Path) -> Result<Vec<[f32; 2]>> {
     Ok(vec![if turned { [h as f32, w as f32] } else { [w as f32, h as f32] }])
 }
 
+/// Encode une image, aux réglages habituels de chaque format.
+pub fn to_format(image: DynamicImage, format: image::ImageFormat) -> Result<Vec<u8>> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    match format {
+        image::ImageFormat::Jpeg => {
+            image.into_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92))?;
+        }
+        _ => image.write_to(&mut bytes, format)?,
+    }
+    Ok(bytes.into_inner())
+}
+
 /// Décode une page, orientation EXIF appliquée.
 pub fn load(path: &Path, page: usize) -> Result<DynamicImage> {
     if is_tiff(path) {

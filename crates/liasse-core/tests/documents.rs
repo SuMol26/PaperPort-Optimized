@@ -11,6 +11,7 @@ use liasse_core::index::Matching;
 use liasse_core::library::{History, Stamp};
 use liasse_core::pages::{self, Info};
 use liasse_core::pdfium;
+use liasse_core::retouch::{Adjust, Op};
 use liasse_devices::Word;
 use lopdf::{Document, Object, Stream, dictionary};
 
@@ -465,4 +466,67 @@ fn windows_reads_scanned_pages() {
     scans_are_read(&engine, docs.path(), &scans);
     let language = liasse_devices::ocr::Reader::open().unwrap().language().unwrap();
     println!("LECTURE DU TEXTE : langue {language}, deux pages en {} ms", start.elapsed().as_millis());
+}
+
+#[test]
+fn retouching_a_scan_keeps_its_size_turn_and_annotations() {
+    let docs = tempfile::tempdir().unwrap();
+    let [_, scan] = scanned(docs.path());
+    for turn in [0, 90, 180, 270] {
+        let path = docs.path().join(format!("{turn}.pdf"));
+        std::fs::write(&path, pages::rotate(&scan, &[0], turn).unwrap()).unwrap();
+        let (before, data) = render(&path, 0, 400);
+        let note = data.geom.rect_to_pdf(Rect { x0: 0.6, y0: 0.6, x1: 0.8, y1: 0.7 });
+        let edit = Edit::Add(Annotation { shape: Shape::Rectangle { rect: note, width: 4.0 }, color: [1.0, 0.0, 0.0] });
+        std::fs::write(&path, annot::apply(&path, &[(0, edit)]).unwrap()).unwrap();
+
+        let retouch = |ops: &[Op]| {
+            let (_data, engine) = engine();
+            let stamp = Stamp::of(&path).unwrap();
+            pages::retouch(&path, None, ops, |page, width| engine.render_bare(&path, stamp, page, width)).unwrap()
+        };
+        let darker = retouch(&[Op::Adjust(Adjust { brightness: -40.0, ..Default::default() })]);
+        let cut = retouch(&[Op::Crop(Rect { x0: 0.5, y0: 0.5, x1: 1.0, y1: 1.0 })]);
+        std::fs::write(&path, darker).unwrap();
+        let (after, data) = render(&path, 0, 400);
+        assert_eq!(after.dimensions(), before.dimensions());
+        assert_eq!(data.annotations.len(), 1);
+        // Le papier fonce ; le texte reste à sa place ; le cadre rouge n'est dessiné qu'une fois.
+        assert!((after.get_pixel(5, 5).0[0] as i32 - 204).abs() < 4, "{turn} : {:?}", after.get_pixel(5, 5));
+        let ink = |image: &image::RgbaImage| {
+            let dark = image.enumerate_pixels().filter(|(.., p)| p.0[0] < 90).map(|(x, y, _)| [x, y]);
+            dark.fold([u32::MAX, u32::MAX, 0, 0], |[a, b, c, d], [x, y]| [a.min(x), b.min(y), c.max(x), d.max(y)])
+        };
+        let (a, b) = (ink(&before), ink(&after));
+        assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3), "{turn} : {a:?} {b:?}");
+
+        std::fs::write(&path, cut).unwrap();
+        let (cut, _) = render(&path, 0, 400);
+        let ratio = |i: &image::RgbaImage| i.width() as f32 / i.height() as f32;
+        assert!((ratio(&cut) - ratio(&before)).abs() < 0.02);
+        // À l'endroit, le texte est tout en haut : hors de la partie gardée.
+        assert!(turn != 0 || ink(&cut)[0] == u32::MAX);
+        let red = |p: &image::Rgba<u8>| p.0[0] > 180 && p.0[1] < 90;
+        assert!(cut.pixels().any(red));
+    }
+}
+
+#[test]
+fn a_page_of_real_text_is_cut_but_never_turned_into_an_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("texte.pdf");
+    sample(&path, &["Bonjour"]);
+    let blank = |_, width| Ok(image::RgbImage::from_pixel(width, width, image::Rgb([255; 3])));
+    assert!(pages::retouch(&path, None, &[Op::Enhance], blank).is_err());
+    let top = Op::Crop(Rect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 0.5 });
+    std::fs::write(&path, pages::retouch(&path, None, &[top], blank).unwrap()).unwrap();
+    let (_data, engine) = engine();
+    engine.text(path.clone(), Stamp::of(&path).unwrap(), 0, None);
+    let text = wait(&engine, |e| match e {
+        Event::Text { text } => Some(text),
+        _ => None,
+    });
+    assert_eq!(text.trim(), "Bonjour");
+    let size = render(&path, 0, 400).0.dimensions();
+    assert_eq!(size, (400, 300));
 }

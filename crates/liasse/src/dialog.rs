@@ -2,9 +2,11 @@
 
 use std::path::PathBuf;
 
-use egui::{Id, Key, Modal, RichText};
+use egui::{Id, Key, Modal, RichText, TextureHandle};
 use egui_phosphor::regular as ph;
+use image::RgbImage;
 use liasse_core::pages::Info;
+use liasse_core::retouch::{self, Adjust, Op};
 
 use crate::app::{App, SCALES};
 use crate::command::Command;
@@ -24,6 +26,89 @@ pub enum Dialog {
     Options,
     /// Assistant de capture.
     Capture,
+    Resize { paths: Vec<PathBuf>, percent: f32 },
+    Adjust(Box<Adjusting>),
+}
+
+/// Réglages d'une page, avec leur aperçu.
+pub struct Adjusting {
+    path: PathBuf,
+    pages: Vec<usize>,
+    /// Toutes les pages, et pas seulement celles choisies.
+    all: bool,
+    values: Adjust,
+    angle: f32,
+    /// Page réduite. Absente le temps de la dessiner.
+    pub sample: Option<RgbImage>,
+    shown: Option<(Adjust, f32, TextureHandle)>,
+}
+
+impl Adjusting {
+    pub fn new(path: PathBuf, pages: Vec<usize>) -> Self {
+        Self { path, pages, all: false, values: Adjust::default(), angle: 0.0, sample: None, shown: None }
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        let mut ops = Vec::new();
+        if self.angle != 0.0 {
+            ops.push(Op::Turn(self.angle));
+        }
+        if self.values != Adjust::default() {
+            ops.push(Op::Adjust(self.values));
+        }
+        ops
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) -> Outcome {
+        ui.heading("Réglages");
+        let side = egui::vec2(300.0, 400.0);
+        ui.horizontal_top(|ui| {
+            let (frame, _) = ui.allocate_exact_size(side, egui::Sense::hover());
+            if let Some(sample) = &self.sample {
+                if self.shown.as_ref().is_none_or(|(v, a, _)| (*v, *a) != (self.values, self.angle)) {
+                    let image = self.ops().into_iter().fold(sample.clone(), retouch::apply);
+                    let size = [image.width() as usize, image.height() as usize];
+                    let image = egui::ColorImage::from_rgb(size, &image);
+                    let texture = ui.ctx().load_texture("réglages", image, egui::TextureOptions::LINEAR);
+                    self.shown = Some((self.values, self.angle, texture));
+                }
+                if let Some((.., texture)) = &self.shown {
+                    let size = texture.resolution_vec2();
+                    let area = egui::Rect::from_center_size(frame.center(), size * (side / size).min_elem());
+                    egui::Image::new(texture).paint_at(ui, area);
+                }
+            } else {
+                ui.painter().text(frame.center(), egui::Align2::CENTER_CENTER, "Aperçu…", egui::FontId::proportional(15.0), ui.visuals().text_color());
+            }
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().slider_width = 210.0;
+                let v = &mut self.values;
+                for (label, value) in [
+                    ("Luminosité", &mut v.brightness),
+                    ("Contraste", &mut v.contrast),
+                    ("Tons moyens", &mut v.gamma),
+                    ("Couleur", &mut v.saturation),
+                ] {
+                    slider(ui, label, egui::Slider::new(value, -100.0..=100.0).fixed_decimals(0));
+                }
+                slider(ui, "Plus de noir", egui::Slider::new(&mut v.black, 0..=150));
+                slider(ui, "Plus de blanc", egui::Slider::new(&mut v.white, 0..=150));
+                slider(ui, "Inclinaison (degrés)", egui::Slider::new(&mut self.angle, -10.0..=10.0).fixed_decimals(1));
+                ui.checkbox(&mut self.all, "Toutes les pages");
+                if ui.button("Remettre à zéro").clicked() {
+                    (self.values, self.angle) = (Adjust::default(), 0.0);
+                }
+            });
+        });
+        buttons(ui, "Appliquer", !self.ops().is_empty())
+    }
+}
+
+fn slider(ui: &mut egui::Ui, label: &str, slider: egui::Slider) {
+    ui.label(label);
+    let slider = ui.add(slider);
+    slider.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, label));
 }
 
 /// Images entières chronométrées par « À propos ».
@@ -47,7 +132,7 @@ impl App {
         let response = Modal::new(Id::unique("dialogue"));
         let frame = egui::Frame::window(&ctx.global_style()).inner_margin(18);
         let response = response.frame(frame).show(ctx, |ui| {
-            ui.set_width(380.0);
+            ui.set_width(if matches!(dialog, Dialog::Adjust(_)) { 610.0 } else { 380.0 });
             match dialog {
                 Dialog::Folders => self.folder_manager(ui),
                 Dialog::Options => self.options(ui),
@@ -150,6 +235,15 @@ impl App {
             Dialog::Rename { path, name } => self.rename(path, name),
             Dialog::Properties { path, info: Some(info) } => self.set_properties(path, info),
             Dialog::AnnotationText { target, text } => self.add_text_annotation(target, text),
+            Dialog::Resize { paths, percent } => {
+                let pages = self.viewer.as_ref().map(|v| v.chosen_pages());
+                self.retouch(paths, pages, "Redimensionner", vec![Op::Resize(percent / 100.0)]);
+            }
+            Dialog::Adjust(adjusting) => {
+                let ops = adjusting.ops();
+                let pages = (!adjusting.all).then_some(adjusting.pages);
+                self.retouch(vec![adjusting.path], pages, "Régler", ops);
+            }
             Dialog::PageNumber { number } => {
                 if let (Some(viewer), Ok(number)) = (&mut self.viewer, number.trim().parse::<usize>()) {
                     viewer.go_to_page(number.saturating_sub(1));
@@ -199,6 +293,13 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             buttons(ui, "Poser", !text.trim().is_empty())
         }
         Dialog::PageNumber { number } => one_line(ui, "Aller à la page", "Numéro de la page", number, "Afficher"),
+        Dialog::Resize { percent, .. } => {
+            ui.heading("Redimensionner");
+            ui.label("Une image plus petite prend moins de place. À 50 %, le fichier est environ quatre fois plus léger, mais le texte est moins net.");
+            slider(ui, "Taille", egui::Slider::new(percent, 10.0..=200.0).suffix(" %").fixed_decimals(0));
+            buttons(ui, "Appliquer", (*percent - 100.0).abs() > 0.5)
+        }
+        Dialog::Adjust(adjusting) => adjusting.show(ui),
         // Traités par `App`, qui agit tout de suite.
         Dialog::Folders | Dialog::Options | Dialog::Capture => Outcome::Cancel,
         Dialog::About => {

@@ -17,6 +17,7 @@ recherche) avec un code et une identité visuelle originaux.
 - **Import** : PDF, JPEG, PNG, TIFF (y compris plusieurs pages), BMP, GIF, WebP.
 - **Aperçus** : Word, Excel, PowerPoint, LibreOffice, vidéos et tout ce que Windows sait montrer.
 - **Scans** : leur texte est lu en arrière-plan, sur l'ordinateur, puis se cherche et se copie.
+- **Retouche** : redresser, blanchir, effacer bords noirs, trous et taches, recadrer, régler.
 - **Visionneuse** : une fenêtre par document, que sa croix ferme seule ; zoom, volet des pages, recherche surlignée, PDF protégés en lecture.
 - **Pages** : empiler, séparer, déplacer, tourner, insérer, extraire, supprimer.
 - **Annotations** PDF standard : surligneur, crayon, trait, flèche, cadre, texte, note, tampon.

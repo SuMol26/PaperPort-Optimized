@@ -2,6 +2,7 @@
 //!
 //! - [`library`] : dossiers et fichiers, avec annulation des opérations ;
 //! - [`pages`] : empiler, séparer, tourner, déplacer des pages PDF ;
+//! - [`retouch`] : redresser, nettoyer, éclaircir une page numérisée ;
 //! - [`annot`] : annotations PDF standard ;
 //! - [`engine`] : rendu en arrière-plan, vignettes et indexation ;
 //! - [`index`] : recherche plein texte.
@@ -15,5 +16,6 @@ pub mod library;
 pub mod pages;
 pub mod pdfium;
 mod preview;
-mod words;
+pub mod retouch;
 pub mod thumbs;
+mod words;
