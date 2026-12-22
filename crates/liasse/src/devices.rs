@@ -7,16 +7,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, Result, bail};
 use egui::{RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, vec2};
 use egui_phosphor::regular as ph;
-use image::RgbaImage;
+use chrono::Datelike;
+use image::{DynamicImage, RgbImage, RgbaImage};
+use liasse_core::retouch::{self, Op};
+use liasse_core::{compose, naming};
 use liasse_core::engine::{Engine, ThumbKey};
 use liasse_core::library::{Change, History, Kind, NewFile, Stamp, name_of};
 use liasse_core::pages::{self, Info};
-use liasse_devices::{Color, Paper, ScanSettings, ScannedPage, Scanner, Source, print, scan};
+use liasse_devices::{Color, Paper, ScannedPage, Scanner, Source, print, scan, shell};
 
 use crate::app::{App, Done, Post};
 use crate::command::Command;
 use crate::dialog::{Dialog, Outcome};
-use crate::settings::{ChosenScanner, Pane};
+use crate::settings::{ChosenScanner, Finish, Pane, Settings};
 use crate::theme;
 use crate::widgets::paint_document;
 
@@ -24,7 +27,11 @@ use crate::widgets::paint_document;
 pub enum News {
     Scanners(Result<Vec<Scanner>, String>),
     /// Page numérisée, déjà en PDF, et son aperçu.
-    Page(Vec<u8>, RgbaImage),
+    Page { pdf: Vec<u8>, preview: RgbaImage, blank: bool },
+    /// Nom et dossier tirés du texte de la première page.
+    Named { name: String, folder: Option<PathBuf> },
+    /// Bouton du scanner relié à Liasse.
+    Linked(Result<(), String>),
     Scanned(Result<(), String>),
     Printing(String),
     /// Nombre de pages envoyées ; zéro si la personne a renoncé.
@@ -41,8 +48,15 @@ pub struct Scanners {
 }
 
 /// Numérisation en cours, pas encore enregistrée.
+/// Page numérisée : un PDF d'une page.
+#[derive(Clone, Debug, PartialEq)]
+struct Sheet {
+    pdf: Vec<u8>,
+    blank: bool,
+}
+
 pub struct Capture {
-    pages: Arc<Vec<Vec<u8>>>,
+    pages: Arc<Vec<Sheet>>,
     preview: Option<TextureHandle>,
     running: bool,
     cancel: Arc<AtomicBool>,
@@ -56,18 +70,26 @@ pub struct Capture {
     pub saving: bool,
     /// « Abandonner » demande confirmation.
     leaving: bool,
+    /// Nom donné d'office : remplacé par celui que propose le texte, sauf si la personne l'a changé.
+    automatic: String,
+    suggested: Option<PathBuf>,
+    finish: Finish,
     /// Notes du dossier, à donner au document.
     notes: Option<Info>,
 }
 
 impl Capture {
-    fn new(folder: PathBuf) -> Self {
+    fn new(folder: PathBuf, settings: &Settings) -> Self {
+        let (name, finish) = (settings.scan_name.now(), settings.finish);
         Self {
             pages: Arc::default(),
             preview: None,
             running: false,
             cancel: Arc::default(),
-            name: chrono::Local::now().format("Numérisation %Y-%m-%d %Hh%M").to_string(),
+            automatic: name.clone(),
+            name,
+            suggested: None,
+            finish,
             folder,
             error: None,
             before: 0,
@@ -83,7 +105,7 @@ impl Capture {
         if self.pages.is_empty() {
             return Ok(Vec::new());
         }
-        write(history, &self.pages, &self.folder, &self.name, self.notes.as_ref())
+        write(history, &documents(&self.pages, self.finish), &self.folder, &self.name, self.notes.as_ref())
     }
 
     /// Range les versos entre les rectos. Le paquet retourné arrive dernière feuille en tête.
@@ -103,21 +125,96 @@ impl Capture {
     }
 }
 
-fn write(history: &mut History, pages: &[Vec<u8>], folder: &Path, name: &str, notes: Option<&Info>) -> Result<Vec<PathBuf>> {
-    let mut bytes = pages::join(pages)?;
-    if let Some(notes) = notes {
-        bytes = pages::complete_info(&bytes, notes)?;
+/// Pages de chaque document à écrire.
+fn documents(pages: &[Sheet], finish: Finish) -> Vec<Vec<Vec<u8>>> {
+    let blank = |sheet: &Sheet| sheet.blank && (finish.drop_blank || finish.split_on_blank);
+    let mut all = vec![Vec::new()];
+    for sheet in pages {
+        if (blank(sheet) && finish.split_on_blank) || (finish.one_per_file && !blank(sheet)) {
+            all.push(Vec::new());
+        }
+        if !blank(sheet) && let Some(last) = all.last_mut() {
+            last.push(sheet.pdf.clone());
+        }
     }
-    let create = vec![NewFile { folder, stem: name.trim().to_owned(), bytes }];
+    all.retain(|pages| !pages.is_empty());
+    if all.is_empty() {
+        // Rien que des pages blanches : les garder vaut mieux que tout perdre.
+        all.push(pages.iter().map(|sheet| sheet.pdf.clone()).collect());
+    }
+    all
+}
+
+fn write(history: &mut History, documents: &[Vec<Vec<u8>>], folder: &Path, name: &str, notes: Option<&Info>) -> Result<Vec<PathBuf>> {
+    let digits = documents.len().to_string().len();
+    let mut create = Vec::new();
+    for (i, pages) in documents.iter().enumerate() {
+        let mut bytes = pages::join(pages)?;
+        if let Some(notes) = notes {
+            bytes = pages::complete_info(&bytes, notes)?;
+        }
+        let name = name.trim();
+        let stem = if documents.len() == 1 { name.to_owned() } else { format!("{name} - {:0digits$}", i + 1) };
+        create.push(NewFile { folder, stem, bytes });
+    }
     history.change("Numériser", Change { create, ..Default::default() })
 }
 
-/// Profils de PaperPort. Le dernier demande la reconnaissance de texte, pas encore faite.
-const PROFILES: [(&str, Color, u32); 4] = [
-    ("Document en noir et blanc", Color::BlackAndWhite, 300),
-    ("Document en niveaux de gris", Color::Gray, 300),
-    ("Document en couleur", Color::Color, 300),
-    ("Photo en couleur", Color::Color, 600),
+/// Nettoie une page, et dit si elle est blanche. Son texte y est écrit si on l'a demandé.
+fn finished(page: ScannedPage, finish: Finish) -> Result<(Vec<u8>, RgbImage, bool)> {
+    let gray = !page.image.color().has_color();
+    let bilevel = gray && page.image.to_luma8().iter().all(|&v| v == 0 || v == 255);
+    let mut image = page.image.into_rgb8();
+    let mut ops = Vec::new();
+    if finish.turn > 0 {
+        ops.push(Op::Quarter(finish.turn));
+    }
+    for (wanted, op) in [
+        (finish.edges, Op::CleanEdges),
+        (finish.straighten, Op::Straighten),
+        (finish.holes, Op::FillHoles),
+        (finish.specks, Op::Despeckle),
+        (finish.enhance, Op::Enhance),
+        // Redresser crée des gris : le noir et blanc reste léger.
+        (bilevel, Op::BlackAndWhite),
+    ] {
+        if wanted {
+            ops.push(op);
+        }
+    }
+    if ops.len() > usize::from(bilevel) {
+        image = ops.into_iter().fold(image, retouch::apply);
+    }
+    let blank = retouch::is_blank(&image);
+    let whole = if gray { DynamicImage::from(image.clone()).into_luma8().into() } else { image.clone().into() };
+    let mut pdf = pages::scanned_page(whole, page.resolution)?;
+    // Une page que Windows n'a pas su lire reste une simple image.
+    if finish.searchable && !blank && let Ok(words) = liasse_devices::read_image(image.clone()) {
+        pdf = compose::write_words(pages::load(&pdf)?, &[(0, words)])?;
+    }
+    Ok((pdf, image, blank))
+}
+
+/// Cherche un nom et un dossier dans le texte de la première page.
+fn suggest(engine: Arc<Engine>, post: Post, roots: Vec<PathBuf>, image: RgbImage) {
+    std::thread::spawn(move || {
+        let Ok(words) = liasse_devices::read_image(image) else { return };
+        let today = chrono::Local::now().date_naive();
+        let today = naming::Day { year: today.year(), month: today.month(), day: today.day() };
+        let found = naming::read(&liasse_core::words::text(&words, None), today);
+        if let Some(name) = found.name() {
+            post.device(News::Named { name, folder: engine.folder_for(&found, &roots) });
+        }
+    });
+}
+
+/// Profils de PaperPort : couleur, résolution, et texte écrit dans le PDF.
+const PROFILES: [(&str, Color, u32, bool); 5] = [
+    ("Document en noir et blanc", Color::BlackAndWhite, 300, false),
+    ("Document en niveaux de gris", Color::Gray, 300, false),
+    ("Document en couleur", Color::Color, 300, false),
+    ("Photo en couleur", Color::Color, 600, false),
+    ("PDF avec texte à chercher", Color::Color, 300, true),
 ];
 
 const PAPERS: [(Paper, &str); 7] = [
@@ -164,6 +261,7 @@ impl App {
 
     /// « Numériser maintenant » : avec les derniers réglages, sans rien demander.
     pub fn scan_now(&mut self) {
+        self.quick_failed = false;
         if self.settings.scanner.is_some() {
             self.start_scan(false);
         } else {
@@ -174,7 +272,9 @@ impl App {
     fn start_scan(&mut self, backs: bool) {
         let (Some(scanner), Some(folder)) = (self.settings.scanner.clone(), self.desktop.folder.clone()) else { return };
         let notes = self.settings.notes_for(&folder).cloned();
-        let capture = self.capture.get_or_insert_with(|| Capture { notes, ..Capture::new(folder) });
+        let settings = &self.settings;
+        let capture = self.capture.get_or_insert_with(|| Capture { notes, ..Capture::new(folder, settings) });
+        capture.finish = settings.finish;
         if capture.running || capture.saving {
             return;
         }
@@ -184,10 +284,17 @@ impl App {
         self.dialog = Some(Dialog::Capture);
         let (cancel, post, settings) = (capture.cancel.clone(), self.post.clone(), self.settings.scan);
         let (own_dialog, owner) = (self.settings.scan_dialog, self.handle);
+        let finish = self.settings.finish;
+        let (engine, roots) = (self.engine.clone(), self.settings.root_paths());
+        let nameless = AtomicBool::new(self.settings.scan_name.from_content && capture.pages.is_empty());
         std::thread::spawn(move || {
             let page = |page: ScannedPage| -> Result<()> {
-                let preview = page.image.thumbnail(420, 420).into_rgba8();
-                post.device(News::Page(pages::scanned_page(page.image, page.resolution)?, preview));
+                let (pdf, image, blank) = finished(page, finish)?;
+                let preview = DynamicImage::from(image.clone()).thumbnail(420, 420).into_rgba8();
+                post.device(News::Page { pdf, preview, blank });
+                if !blank && nameless.swap(false, Ordering::Relaxed) {
+                    suggest(engine.clone(), post.clone(), roots.clone(), image);
+                }
                 Ok(())
             };
             let work = || {
@@ -219,15 +326,26 @@ impl App {
                     self.start_scan(false);
                 } else if next {
                     self.settings.pane = Pane::Scan;
+                    self.quick_failed = true;
+                    if self.quick {
+                        return;
+                    }
                     self.toast("Aucun scanner trouvé. Vérifiez qu'il est allumé et ajouté dans Windows.", true);
                 }
             }
-            News::Page(page, preview) => {
+            News::Named { name, folder } => {
+                let Some(capture) = &mut self.capture else { return };
+                if capture.name == capture.automatic && !capture.saving {
+                    capture.name = name;
+                }
+                capture.suggested = folder.filter(|f| *f != capture.folder);
+            }
+            News::Page { pdf, preview, blank } => {
                 let Some(capture) = &mut self.capture else { return };
                 let size = [preview.width() as usize, preview.height() as usize];
                 let preview = egui::ColorImage::from_rgba_unmultiplied(size, &preview);
                 capture.preview = Some(self.ctx.load_texture("apercu", preview, TextureOptions::LINEAR));
-                Arc::make_mut(&mut capture.pages).push(page);
+                Arc::make_mut(&mut capture.pages).push(Sheet { pdf, blank });
             }
             News::Scanned(result) => {
                 let Some(capture) = &mut self.capture else { return };
@@ -246,6 +364,8 @@ impl App {
                     self.save_capture();
                 }
             }
+            News::Linked(Ok(())) => self.toast("Le bouton du scanner ouvrira Liasse.", false),
+            News::Linked(Err(e)) => self.toast(e, true),
             News::Printing(progress) => self.printing = Some(progress),
             News::Printed(result) => {
                 self.printing = None;
@@ -263,9 +383,9 @@ impl App {
     #[cfg(test)]
     pub fn receive_page(&mut self, page: Vec<u8>) {
         let folder = self.desktop.folder.clone().unwrap();
-        self.capture.get_or_insert_with(|| Capture::new(folder));
+        self.capture.get_or_insert_with(|| Capture::new(folder, &self.settings));
         self.dialog = Some(Dialog::Capture);
-        self.device_news(News::Page(page, RgbaImage::new(2, 3)));
+        self.device_news(News::Page { pdf: page, preview: RgbaImage::new(2, 3), blank: false });
     }
 
     fn save_capture(&mut self) {
@@ -275,11 +395,14 @@ impl App {
         }
         let Some(capture) = &mut self.capture else { return };
         capture.saving = true;
-        let (pages, folder, name) = (capture.pages.clone(), capture.folder.clone(), capture.name.clone());
+        let (pages, folder, name) = (documents(&capture.pages, capture.finish), capture.folder.clone(), capture.name.clone());
         let notes = capture.notes.clone();
         self.run("Enregistrement", vec![], move |history| {
             let select = write(history, &pages, &folder, &name, notes.as_ref())?;
-            let message = Some(format!("Enregistré : {}", name_of(&select[0])));
+            let message = Some(match select.as_slice() {
+                [only] => format!("Enregistré : {}", name_of(only)),
+                _ => format!("{} documents enregistrés.", select.len()),
+            });
             Ok(Done { select, message, ..Default::default() })
         });
     }
@@ -341,8 +464,72 @@ impl App {
             ui.checkbox(&mut settings.scan_assistant, "Afficher l'Assistant de capture");
             ui.add_space(8.0);
             // La fenêtre du fabricant a ses propres réglages.
-            ui.add_enabled_ui(!settings.scan_dialog, |ui| scan_settings(ui, &mut settings.scan));
+            let new = ui.add_enabled_ui(!settings.scan_dialog, |ui| scan_settings(ui, settings)).inner;
+            if new {
+                self.dialog = Some(Dialog::SaveProfile { name: String::new() });
+            }
+            ui.add_space(8.0);
+            egui::CollapsingHeader::new("Après la numérisation").default_open(true).show(ui, |ui| finish_settings(ui, &mut self.settings));
+            egui::CollapsingHeader::new("Numériser plus vite").show(ui, |ui| self.quick_scan(ui));
         });
+    }
+
+    /// Bouton du scanner et raccourci : numériser sans ouvrir le bureau.
+    fn quick_scan(&mut self, ui: &mut Ui) {
+        if ui.button("Raccourci sur le bureau de Windows").on_hover_text("Un double clic dessus numérisera aussitôt.").clicked() {
+            let made = std::thread::spawn(|| {
+                let place = dirs::desktop_dir().context("bureau introuvable")?.join("Numériser.lnk");
+                shell::shortcut(&place, &std::env::current_exe()?, crate::SCAN)
+            });
+            match made.join().unwrap_or_else(|_| bail!("Le raccourci n'a pas pu être créé.")) {
+                Ok(()) => self.toast("Raccourci « Numériser » créé sur le bureau de Windows.", false),
+                Err(e) => self.toast(format!("{e:#}"), true),
+            }
+        }
+        let scanner = self.settings.scanner.clone();
+        if ui.add_enabled(scanner.is_some(), egui::Button::new("Utiliser le bouton du scanner"))
+            .on_hover_text("Appuyer sur « Numériser » sur l'appareil ouvrira Liasse. Certains fabricants ne le permettent pas.")
+            .clicked()
+            && let Some(scanner) = scanner
+        {
+            let post = self.post.clone();
+            std::thread::spawn(move || {
+                let work = || -> Result<()> {
+                    let command = format!("\"{}\" {}", std::env::current_exe()?.display(), crate::SCAN);
+                    scan::link_button(&current_id(&scanner)?, &command)
+                };
+                post.device(News::Linked(work().map_err(|e| format!("{e:#}"))));
+            });
+        }
+    }
+
+    /// Fenêtre réduite à l'assistant : bouton du scanner, ou raccourci « Numériser ».
+    pub fn quick_window(&mut self, ui: &mut Ui) {
+        let waiting = self.scanners.searching || self.busy.is_some() || self.capture.is_some();
+        ui.vertical_centered(|ui| {
+            ui.add_space(30.0);
+            if self.scanners.searching {
+                ui.heading("Recherche du scanner…");
+            } else if !waiting && self.quick_failed {
+                ui.heading("Aucun scanner trouvé");
+                ui.label("Vérifiez qu'il est allumé et relié au PC.");
+                ui.add_space(10.0);
+                if ui.button("Réessayer").clicked() {
+                    self.scan_now();
+                }
+            }
+        });
+        // Tout est enregistré, ou abandonné.
+        if !waiting && !self.quick_failed {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    pub fn move_capture(&mut self, folder: PathBuf) {
+        if let Some(capture) = &mut self.capture {
+            capture.notes = self.settings.notes_for(&folder).cloned();
+            capture.folder = folder;
+        }
     }
 
     pub fn capture_assistant(&mut self, ui: &mut Ui) -> Outcome {
@@ -373,6 +560,30 @@ impl App {
         let label = ui.label("Nom du document");
         ui.add(egui::TextEdit::singleline(&mut capture.name).desired_width(f32::INFINITY)).labelled_by(label.id);
         ui.label(RichText::new(format!("Dans le dossier « {} »", name_of(&capture.folder))).color(p.muted));
+        let mut elsewhere = false;
+        ui.horizontal_wrapped(|ui| {
+            if let Some(folder) = capture.suggested.clone() {
+                let text = RichText::new(format!("Ranger plutôt dans « {} »", name_of(&folder))).strong();
+                if ui.add(egui::Button::new(text).fill(p.accent_soft)).on_hover_text(folder.display().to_string()).clicked() {
+                    (capture.folder, capture.suggested) = (folder, None);
+                }
+            }
+            elsewhere = ui.button("Autre dossier…").clicked();
+        });
+        let blank = capture.pages.iter().filter(|sheet| sheet.blank).count();
+        if blank > 0 && capture.finish.drop_blank {
+            let text = if blank > 1 { format!("{blank} pages blanches seront retirées.") } else { "Une page blanche sera retirée.".into() };
+            ui.horizontal(|ui| {
+                ui.label(text);
+                if ui.button("Les garder").clicked() {
+                    capture.finish.drop_blank = false;
+                }
+            });
+        }
+        if elsewhere {
+            self.choose_scan_folder();
+            return Outcome::Stay;
+        }
         ui.add_space(6.0);
 
         if capture.running {
@@ -485,14 +696,35 @@ impl App {
     }
 }
 
-fn scan_settings(ui: &mut Ui, scan: &mut ScanSettings) {
-    let current = (scan.color, scan.resolution);
-    let mut profile = PROFILES.iter().position(|(_, color, resolution)| (*color, *resolution) == current);
-    let all: Vec<_> = PROFILES.iter().enumerate().map(|(i, (name, ..))| (Some(i), *name)).collect();
+/// Rend vrai quand la personne veut garder ces réglages sous un nom.
+fn scan_settings(ui: &mut Ui, settings: &mut Settings) -> bool {
+    let (scan, finish) = (&mut settings.scan, &mut settings.finish);
+    let own = settings.profiles.iter().position(|p| (p.scan, p.finish) == (*scan, *finish));
+    let fits = |(_, color, resolution, searchable): &(&str, Color, u32, bool)| {
+        (*color, *resolution, *searchable) == (scan.color, scan.resolution, finish.searchable)
+    };
+    let before = own.map(|i| i + PROFILES.len()).or_else(|| PROFILES.iter().position(fits));
+    let mut profile = before;
+    let names = PROFILES.iter().map(|(name, ..)| *name).chain(settings.profiles.iter().map(|p| p.name.as_str()));
+    let all: Vec<_> = names.enumerate().map(|(i, name)| (Some(i), name)).collect();
     choice(ui, "Profil à utiliser", &mut profile, &all, "Personnalisé");
-    if let Some((_, color, resolution)) = profile.map(|i| PROFILES[i]) {
-        (scan.color, scan.resolution) = (color, resolution);
+    if profile != before && let Some(i) = profile {
+        match i.checked_sub(PROFILES.len()) {
+            Some(i) => (*scan, *finish) = (settings.profiles[i].scan, settings.profiles[i].finish),
+            None => {
+                let (_, color, resolution, searchable) = PROFILES[i];
+                (scan.color, scan.resolution, finish.searchable) = (color, resolution, searchable);
+            }
+        }
     }
+    let mut save = false;
+    ui.horizontal(|ui| {
+        save = ui.button("Garder ce profil…").on_hover_text("Retrouver ces réglages par leur nom.").clicked();
+        if let Some(i) = own && ui.button("Supprimer").clicked() {
+            settings.profiles.remove(i);
+        }
+    });
+    ui.add_space(4.0);
     let colors = [(Color::BlackAndWhite, "Noir et blanc"), (Color::Gray, "Niveaux de gris"), (Color::Color, "Couleur")];
     choice(ui, "Couleur", &mut scan.color, &colors, "");
     let resolutions = [100, 150, 200, 300, 400, 600, 1200].map(|r| (r, format!("{r} points par pouce")));
@@ -505,6 +737,33 @@ fn scan_settings(ui: &mut Ui, scan: &mut ScanSettings) {
         let slider = ui.add(egui::Slider::new(value, -100..=100));
         slider.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, label));
     }
+    save
+}
+
+fn finish_settings(ui: &mut Ui, settings: &mut Settings) {
+    let finish = &mut settings.finish;
+    choice(ui, "Tourner", &mut finish.turn, &[(0, "Non"), (1, "Vers la droite"), (2, "Tête en bas"), (3, "Vers la gauche")], "Non");
+    for (value, name) in [
+        (&mut finish.straighten, "Redresser"),
+        (&mut finish.edges, "Effacer les bords noirs"),
+        (&mut finish.holes, "Effacer les perforations"),
+        (&mut finish.specks, "Effacer les taches"),
+        (&mut finish.enhance, "Fond blanc, texte plus noir"),
+        (&mut finish.drop_blank, "Retirer les pages blanches"),
+        (&mut finish.split_on_blank, "Page blanche : nouveau document"),
+        (&mut finish.one_per_file, "Un document par page"),
+        (&mut finish.searchable, "Écrire le texte lu dans le PDF"),
+    ] {
+        ui.checkbox(value, name);
+    }
+    ui.add_space(6.0);
+    let name = &mut settings.scan_name;
+    let label = ui.label("Nom automatique");
+    ui.add(egui::TextEdit::singleline(&mut name.before).desired_width(f32::INFINITY)).labelled_by(label.id);
+    ui.checkbox(&mut name.date, "Ajouter la date");
+    ui.checkbox(&mut name.time, "Ajouter l'heure");
+    ui.checkbox(&mut name.from_content, "Proposer un nom d'après le texte");
+    ui.weak(format!("Exemple : {}", name.now()));
 }
 
 /// Windows peut changer l'identifiant d'un scanner débranché puis rebranché, pas son nom.
@@ -580,23 +839,47 @@ fn print_documents(engine: &Engine, post: &Post, owner: isize, paths: &[PathBuf]
 mod tests {
     use super::*;
 
+    fn sheet(n: u8) -> Sheet {
+        Sheet { pdf: vec![n], blank: n == 0 }
+    }
+
+    #[test]
+    fn blank_pages_are_dropped_or_separate_documents() {
+        let pages = [1, 0, 2, 3].map(sheet);
+        let split = |finish| documents(&pages, finish).iter().map(|d| d.concat()).collect::<Vec<_>>();
+        let none = Finish::default();
+        assert_eq!(split(none), [vec![1, 0, 2, 3]]);
+        assert_eq!(split(Finish { drop_blank: true, ..none }), [vec![1, 2, 3]]);
+        assert_eq!(split(Finish { split_on_blank: true, ..none }), [vec![1], vec![2, 3]]);
+        assert_eq!(split(Finish { one_per_file: true, drop_blank: true, ..none }), [vec![1], vec![2], vec![3]]);
+        assert_eq!(documents(&[sheet(0)], Finish { drop_blank: true, ..none }), [[vec![0]]]);
+    }
+
+    #[test]
+    fn a_tilted_page_is_straightened_and_a_blank_one_recognised() {
+        let finish = Finish { turn: 1, ..Finish::default() };
+        let page = |image: RgbImage| ScannedPage { image: image.into(), resolution: 100 };
+        let (pdf, image, blank) = finished(page(RgbImage::from_pixel(300, 400, image::Rgb([250; 3]))), finish).unwrap();
+        assert!(blank && image.dimensions() == (400, 300) && pdf.starts_with(b"%PDF"));
+    }
+
     #[test]
     fn backs_scanned_last_sheet_first_are_put_between_the_fronts() {
-        let mut capture = Capture::new(PathBuf::new());
-        capture.pages = Arc::new([1, 3, 5, 6, 4, 2].map(|n| vec![n]).to_vec());
+        let mut capture = Capture::new(PathBuf::new(), &Settings::default());
+        capture.pages = Arc::new([1, 3, 5, 6, 4, 2].map(sheet).to_vec());
         capture.before = 3;
         capture.interleave();
-        assert_eq!(*capture.pages, [1, 2, 3, 4, 5, 6].map(|n| vec![n]));
+        assert_eq!(*capture.pages, [1, 2, 3, 4, 5, 6].map(sheet));
         assert!(capture.error.is_none());
     }
 
     #[test]
     fn a_missing_back_leaves_the_pages_as_they_came() {
-        let mut capture = Capture::new(PathBuf::new());
-        capture.pages = Arc::new([1, 3, 2].map(|n| vec![n]).to_vec());
+        let mut capture = Capture::new(PathBuf::new(), &Settings::default());
+        capture.pages = Arc::new([1, 3, 2].map(sheet).to_vec());
         capture.before = 2;
         capture.interleave();
-        assert_eq!(*capture.pages, [1, 3, 2].map(|n| vec![n]));
+        assert_eq!(*capture.pages, [1, 3, 2].map(sheet));
         assert!(capture.error.is_some());
     }
 }

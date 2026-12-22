@@ -93,6 +93,7 @@ pub struct DocWindow {
 enum Picked {
     Import(PathBuf, Vec<PathBuf>),
     Root(PathBuf),
+    ScanFolder(PathBuf),
     Insert(PathBuf, usize, PathBuf),
     CopyTo(Vec<PathBuf>, PathBuf),
     MoveTo(Vec<PathBuf>, PathBuf),
@@ -166,6 +167,9 @@ pub struct App {
     pub scanners: Scanners,
     pub capture: Option<Capture>,
     pub printing: Option<String>,
+    /// Ouvert par le bouton du scanner : seulement l'assistant.
+    pub quick: bool,
+    pub quick_failed: bool,
     pub update: crate::update::State,
     icon: Arc<egui::IconData>,
     toasts: Vec<Toast>,
@@ -184,10 +188,11 @@ pub struct App {
 impl App {
     pub fn new(ctx: &Context, data: PathBuf) -> Result<Self> {
         let repaint = ctx.clone();
+        let mut settings = Settings::load(&data);
+        liasse_devices::set_ocr_language(&settings.ocr_language);
         let engine = Arc::new(Engine::start(&data, move || repaint.request_repaint_of(ViewportId::ROOT))?);
         let repaint = ctx.clone();
         let scanner = Scanner::start(move || repaint.request_repaint_of(ViewportId::ROOT));
-        let mut settings = Settings::load(&data);
         let mut known = paperport::folders();
         if known.is_empty() {
             known.extend(paperport_folder().map(|path| PaperPortFolder { name: String::new(), path }));
@@ -243,6 +248,8 @@ impl App {
             scanners: Scanners::default(),
             capture: None,
             printing: None,
+            quick: false,
+            quick_failed: false,
             update: Default::default(),
             icon: Arc::new(app_icon()),
             toasts: Vec::new(),
@@ -264,6 +271,21 @@ impl App {
             app.look_for_update();
         }
         Ok(app)
+    }
+
+    /// Numérise tout de suite, sans montrer le bureau.
+    pub fn scan_only(mut self) -> Self {
+        self.quick = true;
+        self.scan_now();
+        self
+    }
+
+    pub fn choose_scan_folder(&mut self) {
+        let start = self.desktop.folder.clone().unwrap_or_default();
+        self.pick(move || {
+            let dialog = rfd::FileDialog::new().set_title("Ranger dans le dossier").set_directory(start);
+            dialog.pick_folder().map(Picked::ScanFolder)
+        });
     }
 
     pub fn with_document(mut self, path: Option<OsString>) -> Self {
@@ -439,7 +461,7 @@ impl App {
             Undo => self.undo_label.is_some() && self.busy.is_none(),
             Redo => self.redo_label.is_some() && self.busy.is_none(),
             SaveAs => settled && !targets.is_empty() && kinds.iter().all(|k| k.viewable()),
-            Repair => settled && one_pdf,
+            Repair | Searchable => settled && one_pdf,
             WindowsProperties => one || (self.viewer.is_none() && targets.is_empty() && self.desktop.folder.is_some()),
             FolderNotes => self.viewer.is_none() && self.desktop.folder.is_some(),
             SelectAll => self.viewer.is_none(),
@@ -641,6 +663,7 @@ impl App {
                 self.dialog = Some(Dialog::SaveAs { paths: targets, export });
             }
             Repair => self.repair(targets[0].clone()),
+            Searchable => self.make_searchable(targets[0].clone()),
             WindowsProperties => {
                 let path = targets.first().or(self.desktop.folder.as_ref()).cloned();
                 if let Some(path) = path {
@@ -992,12 +1015,13 @@ impl App {
 
     pub fn import(&mut self, paths: Vec<PathBuf>, folder: PathBuf) {
         let notes = self.settings.notes_for(&folder).cloned();
+        let suffix = if self.settings.date_imports { chrono::Local::now().format(" %Y-%m-%d").to_string() } else { String::new() };
         self.run("Importation", vec![], move |history| {
             let select = history.import_with(&paths, &folder, |path| {
                 let notes = notes.as_ref().filter(|_| Kind::of(path) == Kind::Pdf)?;
                 // Un PDF protégé ou abîmé est copié tel quel.
                 pages::complete_info(&std::fs::read(path).ok()?, notes).ok()
-            })?;
+            }, |name| format!("{name}{suffix}"))?;
             Ok(Done { select, ..Default::default() })
         });
     }
@@ -1062,6 +1086,23 @@ impl App {
             engine.release(&path);
             history.replace("Réparer", &path, &bytes?)?;
             Ok(Done { select: vec![path], message: Some("PDF réparé.".into()), pages_changed: true, ..Default::default() })
+        });
+    }
+
+    /// Écrit dans un PDF numérisé le texte déjà lu pour la recherche.
+    fn make_searchable(&mut self, path: PathBuf) {
+        let engine = self.engine.clone();
+        self.run("Écriture du texte", vec![path.clone()], move |history| {
+            let mut words = engine.scanned_words(&path, Stamp::of(&path)?)?;
+            words.retain(|(_, words)| !words.is_empty());
+            anyhow::ensure!(
+                !words.is_empty(),
+                "Aucun texte à écrire : ce document en contient déjà, ou sa lecture n'est pas finie. Elle s'affiche en bas de la fenêtre."
+            );
+            let bytes = compose::write_words(pages::open(&path)?, &words)?;
+            history.replace("Écrire le texte lu", &path, &bytes)?;
+            let message = "Texte écrit : ce PDF se cherche et se copie maintenant dans tous les programmes.";
+            Ok(Done { select: vec![path], message: Some(message.into()), ..Default::default() })
         });
     }
 
@@ -1368,6 +1409,7 @@ impl App {
                                 *custom = Some(found);
                             }
                         }
+                        Picked::ScanFolder(path) => self.move_capture(path),
                         Picked::Root(path) => self.add_root(path),
                         Picked::Insert(path, at, file) => {
                             self.edit_pages(path, "Insérer des pages", move |path| pages::insert_file(path, &file, at));
@@ -1769,7 +1811,7 @@ impl App {
                     let frame = Frame::popup(ui.style()).fill(if toast.error { p.raised } else { p.text });
                     frame.show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.set_max_width(520.0);
+                            ui.set_max_width(520.0_f32.min(ui.ctx().content_rect().width() - 40.0));
                             let color = if toast.error { p.error } else { p.panel };
                             ui.label(RichText::new(&toast.text).color(color));
                             if toast.error && ui.small_button(ph::X).clicked() {
@@ -1827,6 +1869,13 @@ impl App {
 
     /// Le bureau.
     pub fn ui(&mut self, ui: &mut Ui) {
+        if self.quick {
+            let fill = Frame::new().fill(theme::palette(ui.ctx()).panel);
+            egui::CentralPanel::default().frame(fill).show(ui, |ui| self.quick_window(ui));
+            let ctx = ui.ctx().clone();
+            self.show_dialog(&ctx);
+            return self.show_toasts(&ctx);
+        }
         self.thumbs.begin_frame();
         self.keys(ui.ctx());
         self.update_search();

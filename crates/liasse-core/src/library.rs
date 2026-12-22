@@ -570,19 +570,26 @@ impl History {
 
     /// Copie des fichiers venus d'ailleurs ; les originaux ne bougent pas.
     pub fn import(&mut self, paths: &[PathBuf], folder: &Path) -> Result<Vec<PathBuf>> {
-        self.import_with(paths, folder, |_| None)
+        self.import_with(paths, folder, |_| None, |name| name.to_owned())
     }
 
-    /// `prepare` donne le contenu à écrire quand il diffère de l'original.
+    /// `prepare` donne le contenu à écrire quand il diffère de l'original, et `rename` le nom,
+    /// sans extension, de chaque fichier.
     pub fn import_with(
         &mut self,
         paths: &[PathBuf],
         folder: &Path,
         prepare: impl Fn(&Path) -> Option<Vec<u8>>,
+        rename: impl Fn(&str) -> String,
     ) -> Result<Vec<PathBuf>> {
         let (mut steps, mut targets, mut failure) = (Vec::new(), Vec::new(), None);
         for path in paths {
-            let target = free_path_like(folder, path);
+            let target = if path.is_dir() {
+                free_path_like(folder, path)
+            } else {
+                let part = |s: Option<&std::ffi::OsStr>| s.unwrap_or_default().to_string_lossy().into_owned();
+                free_path(folder, &rename(&part(path.file_stem())), &part(path.extension()))
+            };
             if path.is_dir() {
                 if let Err(e) = copy_tree(path, &target) {
                     failure = Some(e);

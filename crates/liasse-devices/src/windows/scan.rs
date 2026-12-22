@@ -34,6 +34,23 @@ fn manager() -> Result<IWiaDevMgr2> {
         .context("Le service de numérisation de Windows ne répond pas.")
 }
 
+/// Lance cette commande quand on appuie sur le bouton « Numériser » du scanner. Windows peut
+/// refuser, et certains fabricants gardent leurs boutons pour leur propre programme.
+pub fn link_button(id: &str, command: &str) -> Result<()> {
+    let _com = Com::start()?;
+    let manager = manager()?;
+    let (id, command) = (BSTR::from(id), BSTR::from(command));
+    let [name, about, icon] = ["Liasse", "Numériser avec Liasse", "sti.dll,0"].map(BSTR::from);
+    let link = |event: &GUID, flags: u32| {
+        // SAFETY : les chaînes vivent pendant l'appel.
+        unsafe { manager.RegisterEventCallbackProgram(flags as i32, &id, event, &command, &BSTR::new(), &name, &about, &icon) }
+    };
+    link(&WIA_EVENT_SCAN_IMAGE, WIA_REGISTER_EVENT_CALLBACK)
+        .context("Windows n'a pas pu relier le bouton de ce scanner à Liasse.")?;
+    let _ = link(&WIA_EVENT_SCAN_IMAGE, WIA_SET_DEFAULT_HANDLER);
+    Ok(())
+}
+
 pub fn scanners() -> Result<Vec<Scanner>> {
     let _com = Com::start()?;
     let manager = manager()?;

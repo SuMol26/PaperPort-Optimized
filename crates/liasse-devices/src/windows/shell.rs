@@ -6,14 +6,17 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
-use windows::Win32::UI::Shell::{CFSTR_PREFERREDDROPEFFECT, DragQueryFileW, HDROP, SHObjectProperties, SHOP_FILEPATH};
-use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::UI::Shell::{CFSTR_PREFERREDDROPEFFECT, DragQueryFileW, HDROP, IShellLinkW, SHObjectProperties, SHOP_FILEPATH, ShellLink};
+use windows::core::{HSTRING, Interface, PCWSTR};
+
+use super::com::Com;
 
 const COPY: u8 = 1;
 const MOVE: u8 = 2;
@@ -23,6 +26,20 @@ const MOVE: u8 = 2;
 pub fn properties(path: &Path) -> Result<()> {
     let shown = unsafe { SHObjectProperties(None, SHOP_FILEPATH, &HSTRING::from(path), PCWSTR::null()) };
     ensure!(shown.as_bool(), "Windows n'a pas pu montrer les propriétés.");
+    Ok(())
+}
+
+/// Crée un raccourci qui lance un programme avec ces options.
+pub fn shortcut(link: &Path, program: &Path, arguments: &str) -> Result<()> {
+    let _com = Com::start()?;
+    // SAFETY : COM est prêt sur ce fil, et les chaînes vivent pendant les appels.
+    unsafe {
+        let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        shell.SetPath(&HSTRING::from(program))?;
+        shell.SetArguments(&HSTRING::from(arguments))?;
+        shell.SetIconLocation(&HSTRING::from(program), 0)?;
+        shell.cast::<IPersistFile>()?.Save(&HSTRING::from(link), true)?;
+    }
     Ok(())
 }
 
@@ -132,6 +149,19 @@ pub fn clear(owner: isize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortcut_is_created() {
+        let link = std::env::temp_dir().join(format!("liasse-essai-{}.lnk", std::process::id()));
+        std::thread::spawn({
+            let link = link.clone();
+            move || shortcut(&link, Path::new(r"C:\Windows\notepad.exe"), "--numeriser").unwrap()
+        })
+        .join()
+        .unwrap();
+        assert!(std::fs::metadata(&link).unwrap().len() > 0);
+        std::fs::remove_file(link).unwrap();
+    }
 
     #[test]
     fn files_go_through_the_clipboard() {

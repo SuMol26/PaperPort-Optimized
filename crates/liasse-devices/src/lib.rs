@@ -4,6 +4,7 @@
 //! Ailleurs que sous Windows, les mêmes fonctions existent et répondent qu'il n'y a rien.
 
 use std::path::PathBuf;
+use std::sync::{PoisonError, RwLock};
 
 use image::DynamicImage;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,24 @@ pub struct PaperPortFolder {
     /// Nom affiché. Vide quand PaperPort montre celui du dossier.
     pub name: String,
     pub path: PathBuf,
+}
+
+static OCR_LANGUAGE: RwLock<String> = RwLock::new(String::new());
+
+/// Langue des prochains lecteurs de texte. Vide, c'est celle de Windows.
+pub fn set_ocr_language(tag: &str) {
+    *OCR_LANGUAGE.write().unwrap_or_else(PoisonError::into_inner) = tag.to_owned();
+}
+
+#[cfg(windows)]
+fn ocr_language() -> String {
+    OCR_LANGUAGE.read().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// Lit une image à part, sur un fil créé pour elle.
+pub fn read_image(image: image::RgbImage) -> anyhow::Result<Vec<Word>> {
+    let work = std::thread::spawn(move || ocr::Reader::open()?.read(&image));
+    work.join().unwrap_or_else(|_| anyhow::bail!("La lecture du texte a échoué."))
 }
 
 /// Mot lu sur une image.

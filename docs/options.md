@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **63 faites, 21 en partie, 49 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **71 faites, 20 en partie, 42 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -70,7 +70,7 @@ pour les options absentes de l'édition SE.
 | Ouvrir avec un programme au choix | ✅ |  |
 | Enregistrer sous : autre format, couleur, résolution, qualité | ✅ | PDF, JPEG, PNG, TIFF, BMP |
 | Variantes TIFF : Groupe 4, LZW, plusieurs pages | 🟡 | LZW et plusieurs pages ; pas le Groupe 4 |
-| Nom automatique des documents importés (date, suffixe) | ⬜ |  |
+| Nom automatique des documents importés (date, suffixe) | ✅ | Date du jour ajoutée, au choix |
 | Papier peint Windows | ⬜ |  |
 | Conversion des fichiers MAX | ⬜ | Format fermé, faisabilité à étudier |
 | Vérification des dossiers et des PDF abîmés | ✅ | « Réparer un PDF » |
@@ -145,14 +145,14 @@ pour les options absentes de l'édition SE.
 |---|---|---|
 | Choix du scanner (TWAIN, WIA, ISIS) et assistant de test | 🟡 | WIA, celui que Windows fournit ; pas encore essayé avec un vrai scanner |
 | Numériser maintenant, assistant de capture, recto verso | 🟡 | Pas encore essayé avec un vrai scanner |
-| Cinq profils fournis et leurs réglages | 🟡 | Quatre ; le PDF avec recherche attend l'OCR |
-| Créer et supprimer des profils | ⬜ | Grisé dans l'édition SE |
-| Mode, résolution, taille, orientation, filtre, luminosité, contraste | 🟡 | Pas l'orientation ni les filtres |
-| Nom automatique : préfixe, suffixe, séparateur, aperçu | ⬜ |  |
-| Une page par fichier, page blanche comme séparateur, pages blanches retirées | ⬜ |  |
-| Sortie vers image, PDF, Word, Excel ou texte | ⬜ |  |
-| Boutons physiques du scanner, appareils photo | ⬜ |  |
-| ScanDirect, numérisation sans ouvrir le bureau | ⬜ |  |
+| Cinq profils fournis et leurs réglages | ✅ |  |
+| Créer et supprimer des profils | ✅ |  |
+| Mode, résolution, taille, orientation, filtre, luminosité, contraste | 🟡 | Pas les filtres de couleur |
+| Nom automatique : préfixe, suffixe, séparateur, aperçu | ✅ | Préfixe, date, heure, aperçu ; ou nom proposé d'après le texte |
+| Une page par fichier, page blanche comme séparateur, pages blanches retirées | ✅ |  |
+| Sortie vers image, PDF, Word, Excel ou texte | 🟡 | PDF ; les autres formats par « Enregistrer sous » |
+| Boutons physiques du scanner, appareils photo | 🟡 | Bouton relié par Windows, pas encore essayé sur un vrai scanner ; pas les appareils photo |
+| ScanDirect, numérisation sans ouvrir le bureau | ✅ | Raccourci « Numériser » |
 
 ## Retouche d'image (outils SET)
 
@@ -175,8 +175,8 @@ pour les options absentes de l'édition SE.
 | Option | État | Remarque |
 |---|---|---|
 | Copier ou afficher le texte d'une image | ✅ | Par la reconnaissance de texte de Windows, sur l'ordinateur |
-| PDF image avec recherches | 🟡 | Trouvé et surligné dans Liasse ; le texte n'est pas écrit dans le PDF |
-| Choix de la langue (environ 120) | 🟡 | Celle de Windows ; pas de choix dans Liasse |
+| PDF image avec recherches | ✅ | À la numérisation, ou « Écrire le texte lu » |
+| Choix de la langue (environ 120) | ✅ | Parmi celles installées dans Windows |
 | Sortie Word, Excel, RTF, HTML, WordPerfect, texte, CSV | ⬜ |  |
 | Compression MRC | ⬜ | Grisé dans l'édition SE |
 

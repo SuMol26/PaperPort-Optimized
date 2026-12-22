@@ -5,10 +5,12 @@
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
 use image::imageops::{FilterType, resize};
+use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+use windows::core::HSTRING;
 
 use crate::Word;
 
@@ -36,11 +38,27 @@ impl Drop for Runtime {
     }
 }
 
+/// Langues installées dans Windows : code, puis nom.
+pub fn languages() -> Vec<(String, String)> {
+    let find = || -> Result<Vec<_>> {
+        let _runtime = Runtime::start()?;
+        let all = OcrEngine::AvailableRecognizerLanguages()?;
+        Ok(all.into_iter().filter_map(|l| Some((l.LanguageTag().ok()?.to_string(), l.DisplayName().ok()?.to_string()))).collect())
+    };
+    // Le fil de l'interface est réglé autrement : il ne peut pas le demander lui-même.
+    std::thread::scope(|s| s.spawn(find).join()).ok().and_then(Result::ok).unwrap_or_default()
+}
+
 impl Reader {
-    /// Dans la langue de Windows. À garder sur le fil qui l'a ouvert.
+    /// Dans la langue choisie, sinon celle de Windows. À garder sur le fil qui l'a ouvert.
     pub fn open() -> Result<Self> {
         let runtime = Runtime::start()?;
-        let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+        let chosen = crate::ocr_language();
+        let chosen = Some(chosen).filter(|tag| !tag.is_empty()).and_then(|tag| {
+            OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(tag)).ok()?).ok()
+        });
+        let engine = chosen
+            .map_or_else(OcrEngine::TryCreateFromUserProfileLanguages, Ok)
             .context("Windows n'a pas la reconnaissance de texte pour votre langue.")?;
         Ok(Self { engine, largest: OcrEngine::MaxImageDimension()?, _runtime: runtime })
     }

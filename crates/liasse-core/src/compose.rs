@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use liasse_devices::Word;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
 use crate::annot::{cp1252, font, text_width};
@@ -72,13 +73,51 @@ pub fn number(path: &Path, pages: &[usize], numbering: &Numbering) -> Result<Vec
             "Q q BT /{name} {size} Tf 0 g {cos:.4} {sin:.4} {:.4} {cos:.4} {:.3} {:.3} Tm <{hex}> Tj ET Q",
             -sin, at[0], at[1]
         );
-        // L'état laissé par la page ne doit pas déplacer le numéro.
-        let start = doc.add_object(Stream::new(Dictionary::new(), b"q ".to_vec()));
-        let end = doc.add_object(Stream::new(Dictionary::new(), draw.into_bytes()));
-        let mut contents = vec![Object::Reference(start)];
-        contents.extend(doc.get_page_contents(id).into_iter().map(Object::Reference));
-        contents.push(end.into());
-        doc.get_dictionary_mut(id)?.set("Contents", contents);
+        draw_after(&mut doc, id, draw)?;
+    }
+    to_bytes(&mut doc)
+}
+
+/// Dessine par-dessus une page. L'état qu'elle laisse ne doit rien déplacer : `draw`
+/// commence par « Q ».
+fn draw_after(doc: &mut Document, page: ObjectId, draw: String) -> Result<()> {
+    let start = doc.add_object(Stream::new(Dictionary::new(), b"q ".to_vec()));
+    let end = doc.add_object(Stream::new(Dictionary::new(), draw.into_bytes()));
+    let mut contents = vec![Object::Reference(start)];
+    contents.extend(doc.get_page_contents(page).into_iter().map(Object::Reference));
+    contents.push(end.into());
+    doc.get_dictionary_mut(page)?.set("Contents", contents);
+    Ok(())
+}
+
+/// Écrit les mots lus sur des pages numérisées, invisibles et à leur place : le document se
+/// cherche et se copie alors dans tous les programmes.
+pub fn write_words(mut doc: Document, pages: &[(usize, Vec<Word>)]) -> Result<Vec<u8>> {
+    let all = flatten(&mut doc)?;
+    let font = doc.add_object(font("Helvetica"));
+    for (page, words) in pages {
+        let id = *all.get(*page).context("page absente")?;
+        let geom = geometry(&doc, id);
+        let [width, height] = geom.display_size();
+        let (sin, cos) = (geom.rotation as f32).to_radians().sin_cos();
+        let name = add_resource(&mut doc, id, b"Font", font)?;
+        // Mode 3 : ni rempli, ni tracé.
+        let mut draw = String::from("Q q BT 3 Tr ");
+        for word in words {
+            let [x0, y0, x1, y1] = word.area;
+            let size = ((y1 - y0) * height).max(1.0);
+            let natural = text_width(&word.text, size, false).max(0.1);
+            let stretch = ((x1 - x0) * width / natural * 100.0).clamp(10.0, 500.0);
+            // La ligne d'écriture est un peu au-dessus du bas du mot.
+            let at = geom.to_pdf([x0, y1 - (y1 - y0) * 0.2]);
+            let hex: String = cp1252(&word.text).iter().chain(b" ").map(|b| format!("{b:02X}")).collect();
+            draw += &format!(
+                "/{name} {size:.2} Tf {stretch:.1} Tz {cos:.4} {sin:.4} {:.4} {cos:.4} {:.3} {:.3} Tm <{hex}> Tj ",
+                -sin, at[0], at[1]
+            );
+        }
+        draw += "ET Q";
+        draw_after(&mut doc, id, draw)?;
     }
     to_bytes(&mut doc)
 }

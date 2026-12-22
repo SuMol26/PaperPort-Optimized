@@ -73,6 +73,82 @@ pub struct ChosenScanner {
     pub name: String,
 }
 
+/// Ce qui est fait des pages qui sortent du scanner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Finish {
+    pub straighten: bool,
+    pub edges: bool,
+    pub holes: bool,
+    pub specks: bool,
+    pub enhance: bool,
+    pub drop_blank: bool,
+    /// Une page blanche sépare deux documents.
+    pub split_on_blank: bool,
+    pub one_per_file: bool,
+    /// Écrire le texte lu dans le PDF.
+    pub searchable: bool,
+    /// Quarts de tour vers la droite.
+    pub turn: u8,
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        Self {
+            straighten: true,
+            edges: true,
+            holes: false,
+            specks: false,
+            enhance: false,
+            drop_blank: false,
+            split_on_blank: false,
+            one_per_file: false,
+            searchable: false,
+            turn: 0,
+        }
+    }
+}
+
+/// Réglages de numérisation gardés sous un nom.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub scan: ScanSettings,
+    pub finish: Finish,
+}
+
+/// Nom donné à un document numérisé.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScanName {
+    pub before: String,
+    pub date: bool,
+    pub time: bool,
+    /// Le remplacer par un nom tiré du texte lu : « Facture EDF, mars 2026 ».
+    pub from_content: bool,
+}
+
+impl Default for ScanName {
+    fn default() -> Self {
+        Self { before: "Numérisation".into(), date: true, time: true, from_content: true }
+    }
+}
+
+impl ScanName {
+    pub fn now(&self) -> String {
+        let now = chrono::Local::now();
+        let mut parts = vec![self.before.trim().to_owned()];
+        if self.date {
+            parts.push(now.format("%Y-%m-%d").to_string());
+        }
+        if self.time {
+            parts.push(now.format("%Hh%M").to_string());
+        }
+        parts.retain(|p| !p.is_empty());
+        if parts.is_empty() { "Numérisation".into() } else { parts.join(" ") }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -88,6 +164,13 @@ pub struct Settings {
     pub document_window: WindowSize,
     pub scanner: Option<ChosenScanner>,
     pub scan: ScanSettings,
+    pub finish: Finish,
+    pub profiles: Vec<Profile>,
+    pub scan_name: ScanName,
+    /// Ajouter la date du jour au nom des documents importés.
+    pub date_imports: bool,
+    /// Langue des scans. Vide, c'est celle de Windows.
+    pub ocr_language: String,
     /// Montrer la fenêtre du fabricant au lieu de nos réglages.
     pub scan_dialog: bool,
     /// Demander le nom et d'autres pages après chaque numérisation.
@@ -127,6 +210,11 @@ impl Default for Settings {
             document_window: WindowSize { size: [1000.0, 780.0], maximized: false },
             scanner: None,
             scan: ScanSettings::default(),
+            finish: Finish::default(),
+            profiles: Vec::new(),
+            scan_name: ScanName::default(),
+            date_imports: false,
+            ocr_language: String::new(),
             scan_dialog: false,
             scan_assistant: true,
             keep_originals: false,

@@ -594,3 +594,26 @@ fn copied_pages_are_pasted_into_another_document() {
     let copied = pages::extract(&a, &[0, 2]).unwrap();
     assert_eq!(texts(&pages::insert_pages(&b, &copied, 1).unwrap()), ["Alpha", "Un", "Trois", "Beta"]);
 }
+
+#[test]
+fn words_read_on_a_scan_are_written_invisibly_in_their_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.pdf");
+    let page = liasse_core::pages::scanned_page(image::RgbImage::from_pixel(827, 1169, image::Rgb([255; 3])).into(), 100).unwrap();
+    let word = |text: &str, x: f32| liasse_devices::Word { text: text.into(), area: [x, 0.1, x + 0.2, 0.12], line: 0 };
+    let words = vec![word("Facture", 0.1), word("d'électricité", 0.32)];
+    let bytes = liasse_core::compose::write_words(liasse_core::pages::load(&page).unwrap(), &[(0, words)]).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let engine = Engine::start(dir.path(), || {}).unwrap();
+    let stamp = Stamp::of(&path).unwrap();
+    engine.text(path.clone(), stamp, 0, None);
+    let text = loop {
+        if let Some(Event::Text { text, .. }) = engine.poll() {
+            break text;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(text.trim(), "Facture d'électricité");
+    // Rien ne se voit.
+    assert!(engine.render(&path, stamp, 0, 400).unwrap().pixels().all(|p| p.0 == [255; 3]));
+}

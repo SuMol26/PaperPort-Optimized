@@ -124,6 +124,7 @@ pub enum Command {
     Repair,
     WindowsProperties,
     FolderNotes,
+    Searchable,
 }
 
 pub struct Spec {
@@ -149,6 +150,7 @@ impl Command {
             Repair => ("Réparer un PDF", ph::WRENCH, "Réécrire un PDF abîmé avec tout ce qui peut y être retrouvé", None),
             WindowsProperties => ("Propriétés Windows", ph::WINDOWS_LOGO, "Taille, dates, partage et droits, dans la fenêtre de Windows", None),
             FolderNotes => ("Notes du dossier", ph::NOTEPAD, "Titre, auteur, sujet et mots-clés donnés à tout ce qui arrive dans ce dossier", None),
+            Searchable => ("Écrire le texte lu", ph::TEXT_ALIGN_LEFT, "Rendre un PDF numérisé cherchable dans tous les programmes", None),
             Refresh => ("Actualiser", ph::ARROWS_CLOCKWISE, "Relire les dossiers et mettre l'index à jour", Some((NONE, Key::F5))),
             ViewThumbnails => ("En vignettes", ph::SQUARES_FOUR, "Afficher les vignettes", None),
             ViewDetails => ("En liste détaillée", ph::LIST_BULLETS, "Afficher la liste détaillée", None),
@@ -269,7 +271,7 @@ impl Command {
             Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow | Update | PastePages | BlankPdf => [0x4F, 0xB8, 0x6B],
             ToolCrop | TrimMargins | FillHoles | Despeckle | Stack | Unstack | NumberPages | CopyPages | FourUp | ContactSheet | Compose | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
             Straighten | Undo | Redo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
-            Retouch | Repair | FolderNotes | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
+            Retouch | Repair | Searchable | FolderNotes | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
             _ => [0x6F, 0xAE, 0xF0],
         };
         Color32::from_rgb(r, g, b)
@@ -401,7 +403,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
         TabSpec {
             tab: Tab::Tools,
             name: "Outils",
-            groups: &[&[One(ManageFolders), One(NewFolder), One(FolderNotes)], &[One(BlankPdf), One(Repair)], &[One(Explorer), One(Reveal), One(WindowsProperties)]],
+            groups: &[&[One(ManageFolders), One(NewFolder), One(FolderNotes)], &[One(BlankPdf), One(Searchable), One(Repair)], &[One(Explorer), One(Reveal), One(WindowsProperties)]],
         },
         TabSpec { tab: Tab::Help, name: "Aide", groups: &[&[One(Update), One(About)]] },
     ]
@@ -424,7 +426,7 @@ pub const VIEWER_TABS: &[TabSpec] = {
         TabSpec {
             tab: Tab::PageEdit,
             name: "Édition",
-            groups: &[&[One(Undo), One(Redo)], &[One(CopyText), One(ToolText)], &[One(Find)]],
+            groups: &[&[One(Undo), One(Redo)], &[One(CopyText), One(ToolText), One(Searchable)], &[One(Find)]],
         },
         TabSpec {
             tab: Tab::PageView,

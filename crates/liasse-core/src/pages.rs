@@ -595,6 +595,10 @@ fn scan_stream(doc: &mut Document, image: DynamicImage) -> Result<Stream> {
 }
 
 /// Réunit des PDF déjà en mémoire, dans l'ordre.
+pub fn load(bytes: &[u8]) -> Result<Document> {
+    Ok(Document::load_mem(bytes)?)
+}
+
 pub fn join(parts: &[Vec<u8>]) -> Result<Vec<u8>> {
     let (first, rest) = parts.split_first().context("aucune page")?;
     let mut doc = Document::load_mem(first)?;

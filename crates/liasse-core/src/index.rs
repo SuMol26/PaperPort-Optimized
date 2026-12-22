@@ -183,6 +183,14 @@ impl Index {
         Ok(data.map(|data| words::decode(&data)).unwrap_or_default())
     }
 
+    /// Toutes les pages lues d'un document.
+    pub fn all_words(&self, path: &Path, stamp: Stamp) -> Result<Vec<(usize, Vec<Word>)>> {
+        let Some(item) = item(&self.db, path, stamp)? else { return Ok(Vec::new()) };
+        let mut rows = self.db.prepare_cached("SELECT page, data FROM words WHERE item=?1 ORDER BY page")?;
+        let rows = rows.query_map([item], |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, String>(1)?)))?;
+        rows.map(|row| row.map(|(page, data)| (page, words::decode(&data))).map_err(Into::into)).collect()
+    }
+
     pub fn len(&self) -> Result<usize> {
         Ok(self.db.query_row("SELECT count(*) FROM item", [], |r| r.get::<_, i64>(0))? as usize)
     }

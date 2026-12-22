@@ -1,6 +1,7 @@
 //! Fenêtres de saisie.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use egui::{Id, Key, Modal, RichText, TextureHandle};
 use egui_phosphor::regular as ph;
@@ -13,8 +14,11 @@ use liasse_core::retouch::{self, Adjust, Op};
 
 use crate::app::{App, SCALES};
 use crate::command::Command;
-use crate::settings::ThemeChoice;
+use crate::settings::{Profile, ThemeChoice};
 use crate::theme;
+
+/// Langues que Windows sait lire, demandées une seule fois.
+static LANGUAGES: OnceLock<Vec<(String, String)>> = OnceLock::new();
 
 pub enum Dialog {
     NewFolder { parent: PathBuf, name: String },
@@ -24,6 +28,8 @@ pub enum Dialog {
     RenameRoot { path: PathBuf, name: String },
     FolderNotes { folder: PathBuf, info: Info },
     DeleteFolder { path: PathBuf },
+    /// Réglages de numérisation à garder.
+    SaveProfile { name: String },
     SaveAs { paths: Vec<PathBuf>, export: Export },
     /// Texte d'une note ou d'un cadre, avant de le poser.
     AnnotationText { target: TextTarget, text: String },
@@ -246,6 +252,25 @@ impl App {
         ui.add_space(6.0);
         ui.checkbox(&mut self.settings.scan_assistant, "Après une numérisation, demander un nom et d'autres pages");
         ui.checkbox(&mut self.settings.keep_originals, "Garder les originaux après avoir combiné ou séparé des documents");
+        ui.checkbox(&mut self.settings.date_imports, "Ajouter la date du jour au nom des documents importés");
+        let languages = LANGUAGES.get_or_init(liasse_devices::ocr::languages);
+        if languages.len() > 1 {
+            let chosen = languages.iter().find(|(tag, _)| *tag == self.settings.ocr_language);
+            ui.horizontal(|ui| {
+                let label = ui.label("Langue des scans");
+                let list = egui::ComboBox::from_id_salt("langue").selected_text(chosen.map_or("Celle de Windows", |(_, name)| name));
+                list.show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.settings.ocr_language, String::new(), "Celle de Windows");
+                    for (tag, name) in languages {
+                        ui.selectable_value(&mut self.settings.ocr_language, tag.clone(), name);
+                    }
+                })
+                .response
+                .labelled_by(label.id)
+                .on_hover_text("Pour la recherche, au prochain lancement de Liasse.");
+            });
+            liasse_devices::set_ocr_language(&self.settings.ocr_language);
+        }
         ui.checkbox(&mut self.settings.look_for_updates, "À chaque lancement, chercher une nouvelle version sur GitHub");
         ui.add_space(6.0);
         if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
@@ -263,6 +288,12 @@ impl App {
             }
             Dialog::FolderNotes { folder, info } => self.settings.set_notes(folder, info),
             Dialog::DeleteFolder { path } => self.delete_folder(path),
+            Dialog::SaveProfile { name } => {
+                let settings = &mut self.settings;
+                let profile = Profile { name: name.trim().to_owned(), scan: settings.scan, finish: settings.finish };
+                settings.profiles.retain(|p| p.name != profile.name);
+                settings.profiles.push(profile);
+            }
             Dialog::SaveAs { paths, export } => self.choose_place(paths, export),
             Dialog::AnnotationText { target, text } => self.add_text_annotation(target, text),
             Dialog::Resize { paths, percent } => {
@@ -326,6 +357,7 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             buttons(ui, "Enregistrer", true)
         }
         Dialog::RenameRoot { name, .. } => one_line(ui, "Renommer le dossier affiché", "Nom affiché ici. Le dossier du disque garde le sien.", name, "Renommer"),
+        Dialog::SaveProfile { name } => one_line(ui, "Garder ce profil", "Nom du profil", name, "Garder"),
         Dialog::FolderNotes { folder, info } => {
             ui.heading(format!("Notes de « {} »", library::name_of(folder)));
             ui.label("Données à chaque PDF importé ou numérisé dans ce dossier, sauf s'il a déjà les siennes.");

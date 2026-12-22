@@ -16,6 +16,10 @@ pub mod ocr {
 
     pub struct Reader;
 
+    pub fn languages() -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     impl Reader {
         pub fn open() -> Result<Self> {
             bail!("La lecture du texte demande Windows.")
@@ -116,6 +120,10 @@ pub mod scan {
         bail!("La numérisation demande Windows.")
     }
 
+    pub fn link_button(_id: &str, _command: &str) -> Result<()> {
+        bail!("La numérisation demande Windows.")
+    }
+
     pub fn scan_with_dialog(_id: &str, _owner: isize, _folder: &Path) -> Result<Vec<PathBuf>> {
         bail!("La numérisation demande Windows.")
     }
@@ -132,6 +140,10 @@ pub mod shell {
 
     fn copied() -> MutexGuard<'static, Option<(Vec<PathBuf>, bool)>> {
         COPIED.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn shortcut(_link: &Path, _program: &Path, _arguments: &str) -> Result<()> {
+        bail!("Les raccourcis demandent Windows.")
     }
 
     pub fn properties(_path: &Path) -> Result<()> {

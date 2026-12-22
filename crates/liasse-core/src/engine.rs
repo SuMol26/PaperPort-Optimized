@@ -24,7 +24,7 @@ use crate::index::{Hit, Index, Matching, Record, Unread};
 use crate::library::{Kind, Stamp, walk};
 use crate::pages::Info;
 use crate::thumbs::{self, ThumbCache};
-use crate::{images, library, pdfium, preview, words};
+use crate::{images, library, naming, pdfium, preview, words};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ThumbKey {
@@ -169,6 +169,7 @@ pub struct Engine {
     search: Sender<SearchQuery>,
     sync: Sender<Vec<PathBuf>>,
     threads: Vec<thread::JoinHandle<()>>,
+    index: PathBuf,
 }
 
 impl Engine {
@@ -285,7 +286,7 @@ impl Engine {
             }
         }))?;
 
-        Ok(Self { shared, events, search, sync, threads })
+        Ok(Self { shared, events, search, sync, threads, index: index_db })
     }
 
     /// Remplace la liste de ce qui est visible, le plus urgent d'abord.
@@ -383,6 +384,26 @@ impl Engine {
         let (reply, answer) = crossbeam_channel::bounded(1);
         self.job(Job::Render { path: path.into(), stamp, page, width, notes, reply });
         Ok(DynamicImage::from(answer.recv()??).into_rgb8())
+    }
+
+    /// Mots lus sur chaque page numérisée d'un document.
+    pub fn scanned_words(&self, path: &Path, stamp: Stamp) -> Result<Vec<(usize, Vec<Word>)>> {
+        Index::open(&self.index)?.all_words(path, stamp)
+    }
+
+    /// Dossier où ranger un document : celui qui en porte le nom, sinon celui qui en contient
+    /// déjà le plus de semblables.
+    pub fn folder_for(&self, found: &naming::Found, roots: &[PathBuf]) -> Option<PathBuf> {
+        if let Some(folder) = found.folder(&naming::folders(roots)) {
+            return Some(folder);
+        }
+        let query = format!("{} {}", found.kind?, found.sender.as_deref()?);
+        let hits = Index::open(&self.index).ok()?.search(&query, roots, Matching::Words, 60).ok()?;
+        let mut count: HashMap<&Path, usize> = HashMap::new();
+        for hit in &hits {
+            *count.entry(hit.path.parent()?).or_default() += 1;
+        }
+        count.into_iter().max_by_key(|(folder, n)| (*n, std::cmp::Reverse(*folder))).map(|(folder, _)| folder.into())
     }
 
     /// Dit si un PDF s'ouvre et se dessine. Attend la réponse. Un PDF protégé est supposé bon.
