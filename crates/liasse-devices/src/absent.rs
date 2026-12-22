@@ -8,6 +8,21 @@ pub mod paperport {
     }
 }
 
+pub mod preview {
+    use std::path::Path;
+
+    use anyhow::{Result, bail};
+    use image::DynamicImage;
+
+    pub fn thumbnail(_path: &Path, _side: u32) -> Result<DynamicImage> {
+        bail!("Aucun aperçu.")
+    }
+
+    pub fn icon(_path: &Path, _side: u32) -> Result<DynamicImage> {
+        bail!("Aucune icône.")
+    }
+}
+
 pub mod print {
     use std::path::Path;
 

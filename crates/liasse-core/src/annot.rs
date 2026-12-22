@@ -318,7 +318,7 @@ fn numbers(values: &[f32]) -> Object {
     Object::Array(values.iter().map(|&v| v.into()).collect())
 }
 
-fn font(name: &str) -> Dictionary {
+pub(crate) fn font(name: &str) -> Dictionary {
     dictionary! {
         "Type" => "Font",
         "Subtype" => "Type1",
@@ -359,7 +359,7 @@ fn escape(text: &str) -> String {
 }
 
 /// Les polices standard d'un PDF ne connaissent que ce jeu de caractères.
-fn cp1252(text: &str) -> Vec<u8> {
+pub(crate) fn cp1252(text: &str) -> Vec<u8> {
     const HIGH: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
     text.chars()
         .map(|c| match c as u32 {
@@ -407,7 +407,7 @@ pub fn text_width(text: &str, size: f32, bold: bool) -> f32 {
 }
 
 /// Coupe un texte en lignes, aux espaces quand c'est possible.
-fn wrap(text: &str, size: f32, width: f32) -> Vec<String> {
+pub(crate) fn wrap(text: &str, size: f32, width: f32) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in text.lines() {
         let mut line = String::new();

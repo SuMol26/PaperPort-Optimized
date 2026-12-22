@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 132 lignes, **35 faites, 19 en partie, 78 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **36 faites, 19 en partie, 78 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -63,6 +63,7 @@ pour les options absentes de l'édition SE.
 | Convertir une image en PDF | ✅ |  |
 | Reproduire | 🟡 | L'objet entier ; la page seule passe par « Extraire » |
 | Propriétés | 🟡 | Titre, auteur, sujet, mots-clés d'un PDF ; pas les autres formats ni les propriétés personnalisées |
+| Aperçu des autres documents (Word, Excel, PowerPoint, LibreOffice, vidéos…) | ✅ | Celui de Windows ou du fichier, sinon une première page approchée |
 | Formats lus | 🟡 | PDF, JPEG, PNG, TIFF, BMP, GIF, WebP ; il manque PCX, DCX et MAX |
 | Rétablir (Ctrl+Y) | ⬜ |  |
 | Copier, couper, coller des documents | 🟡 | Entre dossiers de Liasse ; pas encore avec l'Explorateur |

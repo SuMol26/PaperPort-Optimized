@@ -399,7 +399,7 @@ fn image_page(doc: &mut Document, stream: Stream, [w, h]: [f32; 2], rotation: i6
 }
 
 /// Relie des pages à un document neuf.
-fn finish(doc: &mut Document, pages: &[ObjectId]) -> Result<()> {
+pub(crate) fn finish(doc: &mut Document, pages: &[ObjectId]) -> Result<()> {
     let root = doc.new_object_id();
     let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
     doc.trailer.set("Root", catalog);
@@ -447,7 +447,7 @@ fn jpeg_as_is(path: &Path) -> Result<Option<(Stream, u32, u32, i64)>> {
     Ok(Some((Stream::new(dict, bytes).with_compression(false), w, h, rotation)))
 }
 
-fn encode(doc: &mut Document, image: DynamicImage) -> Result<Stream> {
+pub(crate) fn encode(doc: &mut Document, image: DynamicImage) -> Result<Stream> {
     let (w, h) = (image.width(), image.height());
     let alpha = image.color().has_alpha().then(|| {
         image.to_rgba8().pixels().map(|p| p[3]).collect::<Vec<u8>>()

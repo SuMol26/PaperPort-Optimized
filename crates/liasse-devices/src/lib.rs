@@ -9,19 +9,14 @@ use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
-#[path = "windows/paperport.rs"]
-pub mod paperport;
+mod windows;
 #[cfg(windows)]
-#[path = "windows/print.rs"]
-pub mod print;
-#[cfg(windows)]
-#[path = "windows/scan.rs"]
-pub mod scan;
+pub use crate::windows::{paperport, preview, print, scan};
 
 #[cfg(not(windows))]
 mod absent;
 #[cfg(not(windows))]
-pub use absent::{paperport, print, scan};
+pub use absent::{paperport, preview, print, scan};
 
 /// Dossier affiché par PaperPort.
 #[derive(Clone, Debug, PartialEq, Eq)]

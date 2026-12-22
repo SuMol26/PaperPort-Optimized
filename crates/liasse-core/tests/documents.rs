@@ -363,3 +363,31 @@ fn pages_are_measured_and_rendered_for_the_printer() {
     assert_eq!(engine.sizes(&photo, stamp).unwrap(), [[300.0, 100.0]]);
     assert_eq!(engine.render(&photo, stamp, 0, 150).unwrap().dimensions(), (150, 50));
 }
+
+#[test]
+fn a_word_document_gets_a_preview_of_its_first_page() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bail.docx");
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    archive.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    let text = "<w:p><w:r><w:t>Le loyer est payable le premier du mois.</w:t></w:r></w:p>".repeat(8);
+    write!(archive, "<w:document><w:body>{text}</w:body></w:document>").unwrap();
+    // Un aperçu tout blanc ne vaut pas mieux que rien.
+    let mut blank = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(200, 280, image::Rgb([255; 3])).write_to(&mut blank, image::ImageFormat::Png).unwrap();
+    archive.start_file("docProps/thumbnail.png", zip::write::SimpleFileOptions::default()).unwrap();
+    archive.write_all(blank.get_ref()).unwrap();
+    archive.finish().unwrap();
+
+    let (_data, engine) = engine();
+    let key = ThumbKey { stamp: Stamp::of(&path).unwrap(), path, page: 0 };
+    engine.want(vec![key], vec![]);
+    let image = wait(&engine, |e| match e {
+        Event::Thumb { image, .. } => Some(image.unwrap()),
+        _ => None,
+    });
+    assert_eq!(image.height(), 384);
+    let ink = image.pixels().filter(|p| p.0[0] < 160).count();
+    assert!(ink > 200, "{ink} pixels foncés");
+}

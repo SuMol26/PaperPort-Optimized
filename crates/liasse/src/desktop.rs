@@ -449,9 +449,7 @@ impl App {
         });
         // Prépare les deux lignes suivantes pendant qu'on regarde celles-ci.
         for item in self.desktop.items.iter().skip(last_visible + 1).take(columns * 2) {
-            if item.kind.viewable() {
-                self.thumbs.get(&thumb_key(&item.path, item.stamp));
-            }
+            self.thumbs.get(&thumb_key(&item.path, item.stamp));
         }
         if open {
             self.execute(&ui.ctx().clone(), Command::Open);
@@ -472,11 +470,7 @@ impl App {
             ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
         }
         let image = Rect::from_min_max(rect.min + vec2(9.0, 9.0), rect.max - vec2(9.0, 48.0));
-        let thumb = if item.kind.viewable() {
-            self.thumbs.get(&thumb_key(&item.path, item.stamp))
-        } else {
-            None
-        };
+        let thumb = self.thumbs.get(&thumb_key(&item.path, item.stamp));
         paint_document(ui.painter(), image, thumb, &item.path, selected);
         if let Some(rank) = self.desktop.rank(&item.path) {
             paint_rank(ui.painter(), rect.min + vec2(21.0, 21.0), 15.0, rank);
@@ -588,7 +582,7 @@ impl App {
                     ui.painter().rect_filled(rect, 4.0, if selected { p.accent_soft } else { p.panel });
                 }
                 let icon = Rect::from_min_size(rect.min + vec2(6.0, 3.0), vec2(28.0, ROW - 6.0));
-                let thumb = if item.kind.viewable() { self.thumbs.get(&thumb_key(&item.path, item.stamp)) } else { None };
+                let thumb = self.thumbs.get(&thumb_key(&item.path, item.stamp));
                 paint_document(ui.painter(), icon, thumb, &item.path, false);
                 if let Some(rank) = self.desktop.rank(&item.path) {
                     paint_rank(ui.painter(), icon.center(), 12.0, rank);
@@ -646,7 +640,7 @@ impl App {
                     ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, p.accent), StrokeKind::Inside);
                 }
                 let image = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(66.0, ROW - 16.0));
-                let thumb = if Kind::of(&hit.path).viewable() { self.thumbs.get(&thumb_key(&hit.path, hit.stamp)) } else { None };
+                let thumb = self.thumbs.get(&thumb_key(&hit.path, hit.stamp));
                 paint_document(ui.painter(), image, thumb, &hit.path, false);
                 let left = image.right() + 14.0;
                 let width = rect.right() - left - 12.0;

@@ -14,4 +14,5 @@ pub mod index;
 pub mod library;
 pub mod pages;
 pub mod pdfium;
+mod preview;
 pub mod thumbs;

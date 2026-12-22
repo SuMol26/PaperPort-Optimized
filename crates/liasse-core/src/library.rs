@@ -121,6 +121,11 @@ fn online_only(_: &fs::Metadata) -> bool {
     false
 }
 
+/// Lire ce fichier ne télécharge rien.
+pub fn on_disk(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| !online_only(&meta))
+}
+
 /// Couleur que PaperPort a donnée à un dossier, gardée dans un fichier caché du dossier.
 pub fn paperport_color(folder: &Path) -> Option<[u8; 3]> {
     let bytes = fs::read(folder.join("MaxDesk.ini")).ok().filter(|b| b.len() < 4096)?;
