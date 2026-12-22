@@ -470,19 +470,27 @@ impl Engine {
         Index::open(&self.index)?.all_words(path, stamp)
     }
 
-    /// Dossier où ranger un document : celui qui en porte le nom, sinon celui qui en contient
-    /// déjà le plus de semblables.
-    pub fn folder_for(&self, found: &naming::Found, roots: &[PathBuf]) -> Option<PathBuf> {
-        if let Some(folder) = found.folder(&naming::folders(roots)) {
-            return Some(folder);
-        }
-        let query = format!("{} {}", found.kind?, found.sender.as_deref()?);
-        let hits = Index::open(&self.index).ok()?.search(&query, roots, Rules::default(), 60).ok()?;
+    /// Reconnaît un document à son texte, d'après des mots connus et d'après les documents déjà
+    /// là. Rend aussi son dossier : celui qui en porte le nom, sinon celui de ses semblables,
+    /// sinon celui dont le nom est écrit en haut de la page.
+    pub fn recognise(&self, text: &str, roots: &[PathBuf], today: naming::Day) -> (naming::Found, Option<PathBuf>) {
+        let mut found = naming::read(text, today);
+        let alike = Index::open(&self.index).and_then(|index| index.same_kind(text, roots)).unwrap_or_default();
+        let alike: Vec<PathBuf> = alike.into_iter().map(|(path, _)| path).collect();
+        let stems: Vec<_> = alike.iter().filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned())).collect();
+        found.habit = naming::habit(&stems);
+        let folders: Vec<_> = naming::folders(roots).into_iter().filter(|f| !roots.contains(f)).collect();
         let mut count: HashMap<&Path, usize> = HashMap::new();
-        for hit in &hits {
-            *count.entry(hit.path.parent()?).or_default() += 1;
+        for folder in alike.iter().filter_map(|path| path.parent()) {
+            *count.entry(folder).or_default() += 1;
         }
-        count.into_iter().max_by_key(|(folder, n)| (*n, std::cmp::Reverse(*folder))).map(|(folder, _)| folder.into())
+        let place = count.into_iter().max_by_key(|(folder, n)| (*n, std::cmp::Reverse(*folder)));
+        // Un dossier affiché mélange tout : y être ne dit rien.
+        let place = place.filter(|(folder, n)| naming::most(*n, alike.len()) && !roots.iter().any(|r| r == folder));
+        let folder = found.folder(&folders).or_else(|| place.map(|(folder, _)| folder.into()));
+        let unknown = found.name().is_none();
+        let folder = folder.or_else(|| naming::mentioned(text, &folders).filter(|_| unknown));
+        (found, folder)
     }
 
     pub fn dues(&self, roots: &[PathBuf], from: naming::Day, to: naming::Day) -> Result<Vec<(PathBuf, naming::Day)>> {

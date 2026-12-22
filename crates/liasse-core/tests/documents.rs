@@ -859,3 +859,35 @@ fn a_document_becomes_word_excel_and_text() {
     assert!(sheets[0].picture.is_some() && export_text(&sheets, Format::Word).is_ok());
     assert!(export_text(&sheets, Format::Excel).is_err());
 }
+
+#[test]
+fn a_new_scan_joins_the_documents_it_resembles() {
+    use liasse_core::index::{Index, Record};
+    use liasse_core::naming::Day;
+    let (data, engine) = engine();
+    let docs = data.path().join("docs");
+    let away = docs.join("Travail");
+    std::fs::create_dir_all(&away).unwrap();
+    let sheet = |place: &str| format!(
+        "Feuille de route salarié nombre kilomètres heure début heure fin signature responsable véhicule observations {place}\nle 01/12/2026"
+    );
+    let mut index = Index::open(&data.path().join("index.db")).unwrap();
+    let mut put = |path: std::path::PathBuf, body: &str| {
+        index.put(&path, Stamp::default(), &Record { body: body.into(), pages: 1, ..Default::default() }).unwrap();
+    };
+    put(docs.join("banque.pdf"), "Votre demande de financement est acceptée, contrat de prêt joint à cette lettre");
+    put(docs.join("adanev 10.pdf"), &sheet("Crest"));
+    put(docs.join("adanev 11.pdf"), &sheet("Livron"));
+    let today = Day { year: 2026, month: 12, day: 22 };
+    let roots = [docs.clone()];
+    // Tous en vrac dans le dossier affiché : le nom habituel, et pas de dossier.
+    let (found, folder) = engine.recognise(&sheet("Romans"), &roots, today);
+    assert_eq!((found.name().as_deref(), folder), (Some("Adanev, décembre 2026"), None));
+    // Rangés ensemble : même dossier, quel que soit son nom.
+    for n in 1..5 {
+        put(away.join(format!("adanev {n}.pdf")), &sheet("Valence"));
+    }
+    assert_eq!(engine.recognise(&sheet("Romans"), &roots, today).1, Some(away));
+    let (found, folder) = engine.recognise("Recette de la tarte aux pommes de grand-mère, four chaud", &roots, today);
+    assert_eq!((found.name(), folder), (None, None));
+}
