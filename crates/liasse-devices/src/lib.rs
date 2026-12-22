@@ -4,7 +4,7 @@
 //! Ailleurs que sous Windows, les mêmes fonctions existent et répondent qu'il n'y a rien.
 
 use std::path::PathBuf;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Mutex, PoisonError, RwLock};
 
 use image::DynamicImage;
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,25 @@ static OCR_LANGUAGE: RwLock<String> = RwLock::new(String::new());
 /// Langue des prochains lecteurs de texte. Vide, c'est celle de Windows.
 pub fn set_ocr_language(tag: &str) {
     *OCR_LANGUAGE.write().unwrap_or_else(PoisonError::into_inner) = tag.to_owned();
+}
+
+static REPORT: Mutex<String> = Mutex::new(String::new());
+
+/// Déroulement de la dernière numérisation, pour comprendre un refus. Rien de son contenu.
+pub fn scan_report() -> String {
+    REPORT.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+#[cfg(windows)]
+fn clear_report() {
+    REPORT.lock().unwrap_or_else(PoisonError::into_inner).clear();
+}
+
+#[cfg(windows)]
+fn note(line: impl AsRef<str>) {
+    let mut report = REPORT.lock().unwrap_or_else(PoisonError::into_inner);
+    report.push_str(line.as_ref());
+    report.push('\n');
 }
 
 #[cfg(windows)]

@@ -537,6 +537,22 @@ fn a_scan_takes_the_name_and_folder_found_in_its_text() {
     assert!(folder.join("Facture EDF, mars 2026.pdf").exists());
 }
 
+#[test]
+fn a_refused_scan_offers_the_scanner_window_and_the_details() {
+    use crate::devices::News;
+    let mut s = Session::start();
+    let page = pages::scanned_page(image::GrayImage::from_pixel(83, 117, image::Luma([0])).into(), 10).unwrap();
+    s.app_mut().receive_page(page);
+    assert!(s.ui.query_by_label("Copier les détails de l'erreur").is_none());
+    s.app_mut().device_news(News::Scanned(Err("Le scanner a refusé.".into())));
+    s.ui.run_steps(3);
+    assert!(s.ui.query_by_label("Essayer avec la fenêtre du scanner").is_some());
+    s.click("Copier les détails de l'erreur");
+    s.ui.run_steps(3);
+    // Les pages déjà reçues restent là.
+    assert!(s.ui.query_by_label("1 page numérisée.").is_some());
+}
+
 /// Une fenêtre sans écran, dessinée par `liasse-paint` comme la vraie.
 struct Offscreen {
     ctx: Context,

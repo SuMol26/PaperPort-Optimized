@@ -143,8 +143,8 @@ pour les options absentes de l'édition SE.
 
 | Option | État | Remarque |
 |---|---|---|
-| Choix du scanner (TWAIN, WIA, ISIS) et assistant de test | 🟡 | WIA, celui que Windows fournit ; pas encore essayé avec un vrai scanner |
-| Numériser maintenant, assistant de capture, recto verso | 🟡 | Pas encore essayé avec un vrai scanner |
+| Choix du scanner (TWAIN, WIA, ISIS) et assistant de test | 🟡 | WIA, celui que Windows fournit ; refusé par un premier vrai scanner, correction à confirmer |
+| Numériser maintenant, assistant de capture, recto verso | 🟡 | Refusé par un premier vrai scanner ; réessaie maintenant avec des réglages plus simples, à confirmer |
 | Cinq profils fournis et leurs réglages | ✅ |  |
 | Créer et supprimer des profils | ✅ |  |
 | Mode, résolution, taille, orientation, filtre, luminosité, contraste | 🟡 | Pas les filtres de couleur |
