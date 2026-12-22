@@ -1,6 +1,7 @@
 //! Visionneuse : volet des pages, page zoomable, recherche dans le document, annotations.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use egui::{
@@ -10,14 +11,17 @@ use egui::{
 };
 use egui_phosphor::regular as ph;
 use liasse_core::annot::{self, Annotation, Edit, Map, Shape, Style};
-use liasse_core::engine::{DocInfo, Event, OpenError, PageData, PageKey, ThumbKey};
+use liasse_core::engine::{DocInfo, Event, OpenError, PageData, PageKey, Target, ThumbKey};
 use liasse_core::geom::{self, PageGeom};
+use liasse_core::index::Rules;
 use liasse_core::library::{Kind, Stamp, name_of};
 use liasse_core::retouch::Op;
+use serde::{Deserialize, Serialize};
 
 use crate::app::App;
 use crate::command::Command;
 use crate::dialog::{Dialog, TextTarget};
+use crate::settings::PageLayout;
 use crate::theme;
 use crate::widgets::{fit, menu_item};
 
@@ -61,7 +65,7 @@ impl Tool {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Zoom {
     Width,
     Height,
@@ -88,6 +92,8 @@ struct Find {
     open: bool,
     text: String,
     sent: String,
+    rules: Rules,
+    sent_rules: Rules,
     focus: bool,
     found: BTreeMap<usize, Vec<geom::Rect>>,
     current: usize,
@@ -126,6 +132,13 @@ pub struct Viewer {
     pub pending: Vec<(usize, Annotation)>,
     find: Find,
     pub hide_notes: bool,
+    /// Les signets à la place des pages, dans le volet.
+    pub show_marks: bool,
+    /// Changement de page à la molette : quand, et s'il faut arriver en bas.
+    turned: f64,
+    /// Défilement du bas de la page.
+    lowest: f32,
+    to_bottom: bool,
     pub closing: bool,
     offset: Vec2,
     goto: Option<usize>,
@@ -161,6 +174,10 @@ impl Viewer {
             pending: Vec::new(),
             find: Find::default(),
             hide_notes: false,
+            show_marks: false,
+            turned: 0.0,
+            lowest: 0.0,
+            to_bottom: false,
             closing: false,
             offset: Vec2::ZERO,
             goto: None,
@@ -224,6 +241,21 @@ impl Viewer {
     pub fn go_to_page(&mut self, page: usize) {
         self.goto = Some(page.min(self.page_count().saturating_sub(1)));
         self.selected.clear();
+    }
+
+    /// Page suivante ou précédente ; les deux suivantes, quand elles vont par deux.
+    pub fn turn(&mut self, forward: bool, layout: PageLayout) {
+        let step = if layout == PageLayout::Double { 2 } else { 1 };
+        let row = self.current / step;
+        let row = if forward { row + 1 } else { row.saturating_sub(1) };
+        if row * step < self.page_count() {
+            self.go_to_page(row * step);
+            self.strip_to = Some(row * step);
+        }
+    }
+
+    pub fn has_marks(&self) -> bool {
+        matches!(&self.state, State::Ready(doc) if !doc.marks.is_empty())
     }
 
     pub fn zoom_by(&mut self, factor: f32) {
@@ -342,12 +374,13 @@ impl Viewer {
     /// Dessine tout et rend les pages à calculer, les plus urgentes d'abord.
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) -> Vec<PageKey> {
         let p = theme::palette(ui.ctx());
-        if self.page_count() > 1 {
+        let marks = self.show_marks && self.has_marks();
+        if self.page_count() > 1 || marks {
             Panel::left("pages")
                 .default_size(150.0)
                 .size_range(100.0..=340.0)
                 .frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(8, 8)))
-                .show(ui, |ui| self.strip(ui, app));
+                .show(ui, |ui| if marks { self.marks(ui) } else { self.strip(ui, app) });
         }
         if self.find.open {
             let frame = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(10, 5));
@@ -379,6 +412,32 @@ impl Viewer {
             }
         });
         wanted
+    }
+
+    fn marks(&mut self, ui: &mut Ui) {
+        let State::Ready(doc) = &self.state else { return };
+        ui.label(RichText::new("Signets").strong());
+        let row = ui.spacing().interact_size.y;
+        // Le dernier signet passé : celui de la page affichée, ou de la partie où elle est.
+        let here = doc.marks.iter().filter_map(|m| m.page).filter(|&p| p <= self.current).max();
+        let mut goto = None;
+        ScrollArea::vertical().id_salt("signets").auto_shrink(false).show_rows(ui, row, doc.marks.len(), |ui, range| {
+            for mark in &doc.marks[range] {
+                ui.horizontal(|ui| {
+                    ui.add_space(mark.depth as f32 * 14.0);
+                    let title = if mark.title.trim().is_empty() { "Sans titre" } else { mark.title.trim() };
+                    let button = egui::Button::selectable(mark.page.is_some() && mark.page == here, title).truncate();
+                    let button = ui.add_enabled(mark.page.is_some(), button);
+                    let page = mark.page.map(|p| format!("{title}\nPage {}", p + 1)).unwrap_or_default();
+                    if button.on_hover_text(page).clicked() {
+                        goto = mark.page;
+                    }
+                });
+            }
+        });
+        if let Some(page) = goto {
+            self.go_to_page(page);
+        }
     }
 
     fn strip(&mut self, ui: &mut Ui, app: &mut App) {
@@ -506,17 +565,20 @@ impl Viewer {
             } else if !self.find.sent.is_empty() && self.find.done {
                 ui.label("Aucun résultat");
             }
+            ui.toggle_value(&mut self.find.rules.case, "Aa").on_hover_text("Respecter les majuscules");
+            ui.toggle_value(&mut self.find.rules.whole, "Mot entier");
             if ui.button(ph::X).on_hover_text("Fermer").clicked() {
                 self.find.open = false;
             }
         });
-        if self.find.text != self.find.sent && self.ready() {
+        if (self.find.text != self.find.sent || self.find.rules != self.find.sent_rules) && self.ready() {
+            self.find.sent_rules = self.find.rules;
             self.find.sent = self.find.text.clone();
             self.find.found.clear();
             self.find.done = false;
             self.find.jump = true;
             self.find.current = 0;
-            app.engine.find(self.path.clone(), self.stamp, self.find.sent.clone(), self.current, self.page_count());
+            app.engine.find(self.path.clone(), self.stamp, self.find.sent.clone(), self.find.rules, self.current, self.page_count());
         }
     }
 
@@ -528,8 +590,24 @@ impl Viewer {
         let State::Ready(doc) = &self.state else { return Vec::new() };
         let sizes: Vec<Vec2> = doc.sizes.iter().map(|&s| Vec2::from(s)).collect();
         let view = ui.available_size();
-        let widest = sizes.iter().map(|s| s.x).fold(1.0, f32::max);
         let now = ui.input(|i| i.time);
+        let layout = app.settings.page_layout;
+        if layout == PageLayout::Single {
+            self.turn_by_wheel(ui, now);
+            self.current = self.goto.unwrap_or(self.current).min(sizes.len() - 1);
+        }
+        // Les pages vont par rangées : d'une ou de deux, et une seule rangée en page seule.
+        let step = if layout == PageLayout::Double { 2 } else { 1 };
+        let rows: Vec<Range<usize>> = match layout {
+            PageLayout::Single => std::iter::once(self.current..self.current + 1).collect(),
+            _ => (0..sizes.len()).step_by(step).map(|first| first..(first + step).min(sizes.len())).collect(),
+        };
+        let row_of = |page: usize| if layout == PageLayout::Single { 0 } else { page / step };
+        let between = (step - 1) as f32 * GAP;
+        let wide = |row: &Range<usize>| sizes[row.clone()].iter().map(|s| s.x).sum::<f32>();
+        let tall = |row: &Range<usize>| sizes[row.clone()].iter().map(|s| s.y).fold(1.0, f32::max);
+        let widest = rows.iter().map(wide).fold(1.0, f32::max);
+        let shown = &rows[row_of(self.current)];
 
         let pinch = ui.input(|i| i.zoom_delta());
         let hovered = ui.rect_contains_pointer(ui.max_rect());
@@ -541,29 +619,31 @@ impl Viewer {
             }
         }
         let scale = match self.zoom {
-            Zoom::Width => (view.x - 2.0 * MARGIN - 10.0) / widest,
-            Zoom::Height => (view.y - 2.0 * GAP) / sizes[self.current].y,
+            Zoom::Width => (view.x - 2.0 * MARGIN - 10.0 - between) / widest,
+            Zoom::Height => (view.y - 2.0 * GAP) / tall(shown),
             Zoom::Page => {
-                let s = sizes[self.current];
-                ((view.x - 2.0 * MARGIN) / s.x).min((view.y - 2.0 * GAP) / s.y)
+                ((view.x - 2.0 * MARGIN - between) / wide(shown)).min((view.y - 2.0 * GAP) / tall(shown))
             }
             Zoom::Factor(f) => f * POINTS_TO_UI,
         }
         .max(0.02);
 
-        let mut tops = Vec::with_capacity(sizes.len());
+        let mut tops = Vec::with_capacity(rows.len());
         let mut y = GAP;
-        for size in &sizes {
-            tops.push(y);
-            y += size.y * scale + GAP;
+        if layout == PageLayout::Single {
+            y = y.max((view.y - tall(shown) * scale) / 2.0);
         }
-        let content = vec2((widest * scale + 2.0 * MARGIN).max(view.x), y);
+        for row in &rows {
+            tops.push(y);
+            y += tall(row) * scale + GAP;
+        }
+        let content = vec2((widest * scale + between + 2.0 * MARGIN).max(view.x), y);
 
         if self.scale != scale {
             if self.scale > 0.0 && self.goto.is_none() {
                 // Garde sous le pointeur ce qui s'y trouvait.
                 let ratio = scale / self.scale;
-                let gaps = (self.current as f32 + 1.0) * GAP;
+                let gaps = (row_of(self.current) as f32 + 1.0) * GAP;
                 let y = (self.offset.y + focus.y - gaps) * ratio + gaps - focus.y;
                 let x = (self.offset.x + focus.x) * ratio - focus.x;
                 self.set_offset = Some(vec2(x, y));
@@ -573,9 +653,12 @@ impl Viewer {
         }
         if let Some(page) = self.goto.take() {
             let page = page.min(sizes.len() - 1);
-            let mut top = tops[page] - GAP;
+            let mut top = tops[row_of(page)] - GAP;
+            if std::mem::take(&mut self.to_bottom) {
+                top = content.y;
+            }
             if let Some((_, rect)) = self.find.open.then(|| self.hit(self.find.current)).flatten().filter(|h| h.0 == page) {
-                let y = tops[page] + rect.y0 * sizes[page].y * scale;
+                let y = tops[row_of(page)] + rect.y0 * sizes[page].y * scale;
                 if y - top > view.y * 0.7 {
                     top = y - view.y * 0.35;
                 }
@@ -596,20 +679,27 @@ impl Viewer {
             let last = tops.partition_point(|&t| t < viewport.bottom()).max(first + 1);
             // La page affichée est celle qui occupe le milieu de la fenêtre.
             let middle = viewport.top() + viewport.height() * 0.4;
-            let current = tops.partition_point(|&t| t < middle).saturating_sub(1);
-            if current != self.current && self.set_offset.is_none() {
-                self.current = current;
-                self.strip_to = Some(current);
+            let row = &rows[tops.partition_point(|&t| t < middle).saturating_sub(1)];
+            if !row.contains(&self.current) && self.set_offset.is_none() {
+                self.current = row.start;
+                self.strip_to = Some(row.start);
             }
             let limit = ui.input(|i| i.max_texture_side).min(6000) as f32;
             let settled = now - self.scale_since > 0.12 || self.pages.is_empty();
             if !settled {
                 ui.ctx().request_repaint_after_secs(0.13);
             }
-            for page in first..last {
+            let mut places = Vec::new();
+            for (row, &top) in rows[first..last].iter().zip(&tops[first..last]) {
+                let mut x = (content.x - wide(row) * scale - (row.len() - 1) as f32 * GAP) / 2.0;
+                for page in row.clone() {
+                    places.push((page, vec2(x, top)));
+                    x += sizes[page].x * scale + GAP;
+                }
+            }
+            for (page, at) in places {
                 let size = sizes[page] * scale;
-                let at = origin + vec2((content.x - size.x) / 2.0, tops[page]);
-                let rect = Rect::from_min_size(at, size);
+                let rect = Rect::from_min_size(origin + at, size);
                 let pixels = size * ui.ctx().pixels_per_point();
                 let shrink = (limit / pixels.x.max(pixels.y)).min(1.0);
                 let width = (pixels.x * shrink).round().max(1.0) as u32;
@@ -620,6 +710,7 @@ impl Viewer {
                 }
             }
             // Prépare la page suivante quand il n'y a plus rien d'urgent.
+            let (first, last) = (rows[first].start, rows[last - 1].end);
             if wanted.is_empty() && last < sizes.len() && settled {
                 let pixels = sizes[last] * scale * ui.ctx().pixels_per_point();
                 let shrink = (limit / pixels.x.max(pixels.y)).min(1.0);
@@ -633,7 +724,28 @@ impl Viewer {
             self.pages.retain(|page, _| near.contains(page));
         });
         self.offset = output.state.clamped_offset();
+        self.lowest = (output.content_size.y - output.inner_rect.height()).max(0.0);
         wanted
+    }
+
+    /// En page seule, la molette passe à la page suivante une fois arrivée au bout.
+    fn turn_by_wheel(&mut self, ui: &Ui, now: f64) {
+        let wheel = ui.input(|i| if i.modifiers.command { 0.0 } else { i.smooth_scroll_delta().y });
+        // Un cran de molette s'étale sur plusieurs images, et ne tourne qu'une page.
+        if wheel == 0.0 || now - self.turned < 0.4 || self.goto.is_some() || !ui.rect_contains_pointer(ui.max_rect()) {
+            return;
+        }
+        let next = if wheel < 0.0 { self.current + 1 } else { self.current.wrapping_sub(1) };
+        let end = if wheel < 0.0 { self.offset.y >= self.lowest - 1.0 } else { self.offset.y <= 1.0 };
+        if next >= self.page_count() {
+            return;
+        }
+        if end {
+            self.to_bottom = wheel > 0.0;
+            self.goto = Some(next);
+            self.strip_to = Some(next);
+        }
+        self.turned = now;
     }
 
     fn page(&mut self, ui: &mut Ui, app: &mut App, page: usize, rect: Rect, scale: f32) {
@@ -715,6 +827,17 @@ impl Viewer {
             if let Some((_, contents)) = hovered.as_ref().filter(|(_, c)| !c.is_empty()) {
                 response.show_tooltip_text(contents);
             }
+            let link = pointer.filter(|_| hovered.is_none()).and_then(|v| {
+                let links = &self.pages.get(&page)?.data.as_ref()?.links;
+                links.iter().find(|l| l.rect.contains(geom.to_pdf(v))).map(|l| l.target.clone())
+            });
+            if let Some(target) = &link {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                response.show_tooltip_text(match target {
+                    Target::Page(page) => format!("Aller à la page {}", page + 1),
+                    Target::Web(address) => format!("Ouvrir {address}"),
+                });
+            }
             let grabbed = ui.input(|i| i.pointer.press_origin()).map(to_view).and_then(under).map(|(i, _)| i);
             let selected_rect = self.selected_annotation.filter(|(n, _)| *n == page).and_then(|(_, index)| {
                 existing?.iter().find(|a| a.index == index).map(|a| geom.rect_to_view(a.rect))
@@ -722,6 +845,11 @@ impl Viewer {
             if response.clicked() {
                 self.selected_annotation = hovered.as_ref().map(|(index, _)| (page, *index));
                 self.selected.clear();
+                match link {
+                    Some(Target::Page(page)) => self.go_to_page(page),
+                    Some(Target::Web(address)) => app.open_link(&address),
+                    None => {}
+                }
             }
             // Les coins de l'annotation choisie la redimensionnent. Une note garde sa taille.
             let frame = selected_rect.map(|r| {

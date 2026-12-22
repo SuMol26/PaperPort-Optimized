@@ -12,7 +12,7 @@ use egui_phosphor::regular as ph;
 use liasse_core::export::{self, Export};
 use liasse_core::{annot, compose};
 use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
-use liasse_core::index::{Hit, Matching};
+use liasse_core::index::{FIELDS, Hit, Rules};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
 use liasse_core::pages::{self, Info};
 use liasse_core::retouch::Op;
@@ -23,7 +23,7 @@ use crate::desktop::Desktop;
 use crate::dialog::{Adjusting, Dialog, TextTarget};
 use crate::scan::{Listing, Request, Scanner};
 use crate::devices::{Capture, News, Scanners};
-use crate::settings::{Pane, QUICK, Root, Settings, SortBy, ThemeChoice, ViewMode, paperport_folder};
+use crate::settings::{PageLayout, Pane, QUICK, Root, Settings, SortBy, ThemeChoice, ViewMode, paperport_folder};
 use crate::theme;
 use crate::viewer::{Tool, Viewer, Zoom};
 use crate::widgets::{ThumbStore, app_icon, main_menu_button, menu_choice, menu_item, quick_button, ribbon_button, ribbon_menu};
@@ -121,11 +121,23 @@ pub enum Scope {
     Everywhere,
 }
 
+/// Ordre des résultats d'une recherche.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HitSort {
+    #[default]
+    Best,
+    Name,
+    Folder,
+    Newest,
+    Largest,
+}
+
 #[derive(Default)]
 pub struct SearchState {
     pub text: String,
     pub scope: Scope,
-    pub matching: Matching,
+    pub rules: Rules,
+    pub sort: HitSort,
     /// `None` tant qu'aucune réponse n'est arrivée.
     pub hits: Option<Vec<Hit>>,
     sent: Option<SearchQuery>,
@@ -338,7 +350,8 @@ impl App {
             }
         };
         self.engine.open(path.clone(), stamp, None);
-        let viewer = Viewer::new(path, stamp);
+        let mut viewer = Viewer::new(path, stamp);
+        viewer.zoom = self.settings.first_zoom;
         if self.viewer.is_some() {
             return Some(self.viewer.insert(viewer));
         }
@@ -378,6 +391,13 @@ impl App {
     pub fn set_scale(&mut self, scale: f32) {
         self.settings.interface_scale = scale;
         self.ctx.set_zoom_factor(scale);
+    }
+
+    /// Adresse web ou de courriel, dans le programme choisi sous Windows.
+    pub fn open_link(&mut self, address: &str) {
+        if let Err(e) = open::that_detached(address) {
+            self.toast(format!("Impossible d'ouvrir ce lien : {e}"), true);
+        }
     }
 
     fn open_external(&mut self, path: &Path) {
@@ -502,6 +522,8 @@ impl App {
             }
             PasteAnnotation => settled && editable && self.copied_annotation.is_some(),
             HideAnnotations => editable,
+            Layout | LayoutContinuous | LayoutSingle | LayoutDouble => viewer.is_some(),
+            Marks => viewer.is_some_and(Viewer::has_marks),
         }
     }
 
@@ -516,6 +538,10 @@ impl App {
             Command::SortSize => self.settings.sort == SortBy::Size,
             Command::SortKind => self.settings.sort == SortBy::Kind,
             Command::SortDate => self.settings.sort == SortBy::Date,
+            Command::LayoutContinuous => self.settings.page_layout == PageLayout::Continuous,
+            Command::LayoutSingle => self.settings.page_layout == PageLayout::Single,
+            Command::LayoutDouble => self.settings.page_layout == PageLayout::Double,
+            Command::Marks => self.viewer.as_ref().is_some_and(|v| v.show_marks),
             Command::HideAnnotations => self.viewer.as_ref().is_some_and(|v| v.hide_notes),
             _ => self
                 .viewer
@@ -903,8 +929,17 @@ impl App {
             _ => {
                 if let Some(viewer) = &mut self.viewer {
                     match command {
-                        PreviousPage => viewer.go_to_page(viewer.current.saturating_sub(1)),
-                        NextPage => viewer.go_to_page(viewer.current + 1),
+                        PreviousPage => viewer.turn(false, self.settings.page_layout),
+                        NextPage => viewer.turn(true, self.settings.page_layout),
+                        LayoutContinuous | LayoutSingle | LayoutDouble => {
+                            self.settings.page_layout = match command {
+                                LayoutSingle => PageLayout::Single,
+                                LayoutDouble => PageLayout::Double,
+                                _ => PageLayout::Continuous,
+                            };
+                            viewer.start_at(viewer.current);
+                        }
+                        Marks => viewer.show_marks = !viewer.show_marks,
                         ZoomIn => viewer.zoom_by(1.25),
                         ZoomOut => viewer.zoom_by(0.8),
                         FirstPage => viewer.go_to_page(0),
@@ -1578,7 +1613,7 @@ impl App {
             (Scope::Everywhere, _) | (_, None) => self.settings.root_paths(),
             (_, Some(folder)) => vec![folder.clone()],
         };
-        let query = SearchQuery { text, scope, matching: self.search.matching };
+        let query = SearchQuery { text, scope, rules: self.search.rules };
         if self.search.sent.as_ref() != Some(&query) {
             self.search.sent = Some(query.clone());
             self.engine.search(query);
@@ -1737,16 +1772,38 @@ impl App {
             Scope::Subfolders => "Avec sous-dossiers",
             Scope::Everywhere => "Partout",
         };
-        let choice = egui::ComboBox::from_id_salt("portee").selected_text(scope(self.search.scope));
+        let choice = egui::ComboBox::from_id_salt("portee")
+            .selected_text(scope(self.search.scope))
+            .height(640.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let choice = choice.show_ui(ui, |ui| {
             for value in [Scope::Folder, Scope::Subfolders, Scope::Everywhere] {
                 ui.selectable_value(&mut self.search.scope, value, scope(value));
             }
             ui.separator();
-            let mut phrase = self.search.matching == Matching::Phrase;
-            if ui.checkbox(&mut phrase, "Phrase exacte").changed() {
-                self.search.matching = if phrase { Matching::Phrase } else { Matching::Words };
-            }
+            let rules = &mut self.search.rules;
+            ui.checkbox(&mut rules.phrase, "Phrase exacte");
+            ui.add_enabled(!rules.phrase, egui::Checkbox::new(&mut rules.whole, "Mots entiers"));
+            ui.checkbox(&mut rules.case, "Respecter les majuscules");
+            ui.add_enabled(!rules.phrase && !rules.case, egui::Checkbox::new(&mut rules.near, "Accepter les fautes"))
+                .on_hover_text("Trouve aussi « facutre » ou un mot mal lu par le scanner. Les nombres restent exacts.");
+            ui.separator();
+            ui.label("Chercher dans");
+            egui::Grid::new("champs").show(ui, |ui| {
+                for (i, (_, name)) in FIELDS.iter().enumerate() {
+                    let every = (1u8 << FIELDS.len()) - 1;
+                    let mut fields = if rules.fields == 0 { every } else { rules.fields };
+                    let mut on = fields & (1 << i) != 0;
+                    if ui.checkbox(&mut on, *name).changed() {
+                        fields ^= 1 << i;
+                        // Rien de coché ne trouverait rien : tout revient.
+                        rules.fields = if fields == every { 0 } else { fields };
+                    }
+                    if i % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+            });
         });
         choice.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Où chercher"));
     }

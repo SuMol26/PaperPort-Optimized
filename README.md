@@ -20,10 +20,10 @@ recherche) avec un code et une identité visuelle originaux.
 - **Scans** : leur texte est lu en arrière-plan, sur l'ordinateur, puis se cherche et se copie.
 - **Retouche** : redresser, blanchir, effacer bords noirs, trous et taches, recadrer, régler.
 - **Mise à jour** : cherchée à chaque lancement (réglable), installée d'un clic depuis l'onglet Aide.
-- **Visionneuse** : une fenêtre par document, que sa croix ferme seule ; zoom, volet des pages, recherche surlignée, PDF protégés en lecture.
+- **Visionneuse** : une fenêtre par document, que sa croix ferme seule ; zoom, pages à la suite, seules ou par deux, signets et liens, recherche surlignée, PDF protégés en lecture.
 - **Pages** : empiler, séparer, déplacer, tourner, insérer, extraire, supprimer.
 - **Annotations** PDF standard : surligneur, crayon, trait, flèche, cadre, texte, note, tampon (texte, date ou image). On les déplace, redimensionne, modifie et copie après coup.
-- **Recherche** dans le contenu de toute la bibliothèque, sans tenir compte des accents.
+- **Recherche** dans le contenu de toute la bibliothèque, sans tenir compte des accents : phrase, mots entiers, majuscules, fautes acceptées, propriétés au choix.
 - **Annuler** (Ctrl+Z) et **Rétablir** (Ctrl+Y) pour les opérations sur les fichiers.
 - **Dossiers** : copier, déplacer ou supprimer en entier, notes données aux nouveaux documents.
 - **Enregistrer sous** PDF, JPEG, PNG, TIFF ou BMP ; copier et coller avec l'Explorateur ; réparer un PDF.

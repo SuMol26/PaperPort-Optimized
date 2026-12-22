@@ -17,6 +17,7 @@ use crate::app::{App, SCALES, text_style};
 use crate::command::Command;
 use crate::settings::{Profile, ThemeChoice};
 use crate::theme;
+use crate::viewer::Zoom;
 
 /// Langues que Windows sait lire, demandées une seule fois.
 static LANGUAGES: OnceLock<Vec<(String, String)>> = OnceLock::new();
@@ -251,6 +252,19 @@ impl App {
         ui.label("Taille des vignettes");
         ui.spacing_mut().slider_width = 260.0;
         ui.add(egui::Slider::new(&mut self.settings.thumb_size, 90.0..=320.0).show_value(false));
+        ui.add_space(6.0);
+        ui.label("Taille des pages à l'ouverture d'un document");
+        ui.horizontal(|ui| {
+            for (zoom, name) in [
+                (Zoom::Width, "Largeur"),
+                (Zoom::Page, "Page entière"),
+                (Zoom::Factor(1.0), "100 %"),
+                (Zoom::Factor(1.5), "150 %"),
+                (Zoom::Factor(2.0), "200 %"),
+            ] {
+                ui.selectable_value(&mut self.settings.first_zoom, zoom, name);
+            }
+        });
         ui.add_space(6.0);
         ui.checkbox(&mut self.settings.scan_assistant, "Après une numérisation, demander un nom et d'autres pages");
         ui.checkbox(&mut self.settings.keep_originals, "Garder les originaux après avoir combiné ou séparé des documents");

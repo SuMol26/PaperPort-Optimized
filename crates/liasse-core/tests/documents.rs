@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use liasse_core::annot::{self, Align, Annotation, Edit, Map, Shape, Style};
-use liasse_core::engine::{Engine, Event, OpenError, PageKey, SearchQuery, ThumbKey};
+use liasse_core::engine::{Engine, Event, OpenError, PageKey, SearchQuery, Target, ThumbKey};
 use liasse_core::geom::Rect;
-use liasse_core::index::Matching;
+use liasse_core::index::Rules;
 use liasse_core::library::{History, Stamp};
 use liasse_core::pages::{self, Info};
 use liasse_core::compose::{self, Corner, Numbering};
@@ -310,7 +310,7 @@ fn library_is_indexed_searched_and_kept_up_to_date() {
     std::fs::write(docs.path().join("abime.pdf"), b"%PDF-1.4 rien").unwrap();
     let root = docs.path().to_path_buf();
     let search = |text: &str| {
-        engine.search(SearchQuery { text: text.into(), scope: vec![root.clone()], matching: Matching::Words });
+        engine.search(SearchQuery { text: text.into(), scope: vec![root.clone()], rules: Rules::default() });
         wait(&engine, |e| match e {
             Event::Search { hits, .. } => Some(hits.unwrap()),
             _ => None,
@@ -377,7 +377,7 @@ fn find_reports_positions_on_the_right_page() {
     let (_dir, a, _) = setup();
     let (_data, engine) = engine();
     let stamp = Stamp::of(&a).unwrap();
-    engine.find(a.clone(), stamp, "TROIS".into(), 0, 3);
+    engine.find(a.clone(), stamp, "TROIS".into(), Rules::default(), 0, 3);
     let (page, rects) = wait(&engine, |e| match e {
         Event::Found { page, rects, .. } => Some((page, rects)),
         _ => None,
@@ -385,6 +385,60 @@ fn find_reports_positions_on_the_right_page() {
     assert_eq!((page, rects.len()), (2, 1));
     // Le texte est à 20 points du bord gauche et 250 du bas, sur 200 × 300.
     assert!((rects[0].x0 - 0.1).abs() < 0.02 && rects[0].y1 > 0.12 && rects[0].y1 < 0.2);
+}
+
+#[test]
+fn bookmarks_and_links_lead_somewhere() {
+    let (_dir, a, _) = setup();
+    let mut doc = Document::load(&a).unwrap();
+    let kids: Vec<_> = doc.get_pages().into_values().collect();
+    let go = |page: usize| Object::Array(vec![kids[page].into(), "Fit".into()]);
+    let (root, one, inside, two) = (doc.new_object_id(), doc.new_object_id(), doc.new_object_id(), doc.new_object_id());
+    let title = |t: &str| lopdf::text_string(t);
+    doc.set_object(root, dictionary! { "First" => one, "Last" => two, "Count" => 3 });
+    doc.set_object(one, dictionary! {
+        "Title" => title("Début"), "Parent" => root, "Next" => two, "First" => inside, "Last" => inside, "Count" => 1,
+        "Dest" => go(0),
+    });
+    doc.set_object(inside, dictionary! {
+        "Title" => title("Milieu"), "Parent" => one,
+        "A" => dictionary! { "S" => "GoTo", "D" => go(1) },
+    });
+    // Revient au premier : la lecture ne doit pas tourner sans fin.
+    doc.set_object(two, dictionary! { "Title" => title("Fin"), "Parent" => root, "Prev" => one, "Next" => one });
+    let link = |action: lopdf::Dictionary, x: i64| {
+        Object::Dictionary(dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "A" => action,
+            "Rect" => vec![x.into(), 10.into(), (x + 20).into(), 30.into()],
+        })
+    };
+    let links = vec![
+        link(dictionary! { "S" => "URI", "URI" => title("https://example.org/a") }, 10),
+        link(dictionary! { "S" => "GoTo", "D" => go(2) }, 40),
+        link(dictionary! { "S" => "URI", "URI" => title("file:///c:/windows/notepad.exe") }, 70),
+        link(dictionary! { "S" => "Launch", "F" => title("notepad.exe") }, 100),
+    ];
+    doc.get_object_mut(kids[0]).unwrap().as_dict_mut().unwrap().set("Annots", links);
+    doc.catalog_mut().unwrap().set("Outlines", root);
+    doc.save(&a).unwrap();
+
+    let (_data, engine) = engine();
+    let stamp = Stamp::of(&a).unwrap();
+    engine.open(a.clone(), stamp, None);
+    let marks = wait(&engine, |e| match e {
+        Event::Opened { result, .. } => Some(result.unwrap().marks),
+        _ => None,
+    });
+    let first: Vec<_> = marks.iter().take(3).map(|m| (m.title.as_str(), m.depth, m.page)).collect();
+    assert_eq!(first, [("Début", 0, Some(0)), ("Milieu", 1, Some(1)), ("Fin", 0, None)]);
+    assert!(marks.len() <= 5000);
+    engine.want(vec![], vec![PageKey { path: a.clone(), stamp, page: 0, width: 200, notes: true }]);
+    let data = wait(&engine, |e| match e {
+        Event::Page { data, .. } => data,
+        _ => None,
+    });
+    let targets: Vec<_> = data.links.iter().map(|l| (l.rect.x0, l.target.clone())).collect();
+    assert_eq!(targets, [(10.0, Target::Web("https://example.org/a".into())), (40.0, Target::Page(2))]);
 }
 
 #[test]
@@ -452,7 +506,7 @@ fn scans_are_read(engine: &Engine, root: &Path, scans: &[PathBuf; 2]) {
         Event::Reading { ready: false, .. } => panic!("aucun lecteur de texte"),
         _ => None,
     });
-    engine.search(SearchQuery { text: "facture 2026".into(), scope: vec![root.into()], matching: Matching::Words });
+    engine.search(SearchQuery { text: "facture 2026".into(), scope: vec![root.into()], rules: Rules::default() });
     let mut hits = wait(engine, |e| match e {
         Event::Search { hits, .. } => Some(hits.unwrap().into_iter().map(|h| h.path).collect::<Vec<_>>()),
         _ => None,
@@ -461,7 +515,7 @@ fn scans_are_read(engine: &Engine, root: &Path, scans: &[PathBuf; 2]) {
     assert_eq!(hits, scans);
     for path in scans {
         let stamp = Stamp::of(path).unwrap();
-        engine.find(path.clone(), stamp, "facture".into(), 0, 1);
+        engine.find(path.clone(), stamp, "facture".into(), Rules::default(), 0, 1);
         let rects = wait(engine, |e| match e {
             Event::Found { rects, .. } => Some(rects),
             Event::FindDone { .. } => panic!("introuvable dans {}", path.display()),
@@ -583,7 +637,7 @@ fn page_numbers_are_upright_and_in_the_chosen_corner() {
         }
         let (_data, engine) = engine();
         let stamp = Stamp::of(&path).unwrap();
-        engine.find(path.clone(), stamp, "Pièce 7 / 9".into(), 0, 1);
+        engine.find(path.clone(), stamp, "Pièce 7 / 9".into(), Rules::default(), 0, 1);
         let [r] = wait(&engine, |e| match e {
             Event::Found { rects, .. } => Some(rects),
             Event::FindDone { .. } => panic!("numéro introuvable à {turn}"),

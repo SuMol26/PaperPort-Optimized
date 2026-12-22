@@ -71,21 +71,34 @@ const SENDERS: [&str; 72] = [
 const MONTHS: [&str; 12] =
     ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
 
+fn bare(c: char) -> char {
+    match c {
+        'à' | 'â' | 'ä' | 'á' | 'ã' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'î' | 'ï' | 'í' => 'i',
+        'ô' | 'ö' | 'ó' | 'õ' => 'o',
+        'ù' | 'û' | 'ü' | 'ú' => 'u',
+        'ç' => 'c',
+        'ñ' => 'n',
+        '’' | '`' | '´' => '\'',
+        c => c,
+    }
+}
+
+/// Sans accents, mais avec ses majuscules.
+pub fn unaccented(text: &str) -> String {
+    let one = |c: char| {
+        let small = c.to_lowercase().next().unwrap_or(c);
+        if small == c { bare(c) } else { bare(small).to_uppercase().next().unwrap_or(c) }
+    };
+    text.chars().map(one).collect()
+}
+
 /// Minuscules sans accents, apostrophes droites.
 pub fn fold(text: &str) -> String {
     text.chars()
         .flat_map(char::to_lowercase)
-        .map(|c| match c {
-            'à' | 'â' | 'ä' | 'á' | 'ã' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'î' | 'ï' | 'í' => 'i',
-            'ô' | 'ö' | 'ó' | 'õ' => 'o',
-            'ù' | 'û' | 'ü' | 'ú' => 'u',
-            'ç' => 'c',
-            'ñ' => 'n',
-            '’' | '`' | '´' => '\'',
-            c => c,
-        })
+        .map(bare)
         .collect()
 }
 

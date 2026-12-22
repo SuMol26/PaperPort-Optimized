@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use egui::{Context, Event, Key, Modifiers, Pos2, RawInput, Rect, vec2};
+use egui::{Context, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, RawInput, Rect, TouchPhase, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use liasse_core::annot::{Annotation, Edit, Shape};
@@ -12,7 +12,7 @@ use liasse_paint::{Painter, Target, Textures};
 use lopdf::{Document, Object, Stream, dictionary};
 
 use crate::app::App;
-use crate::settings::{Root, Settings};
+use crate::settings::{PageLayout, Root, Settings};
 use crate::viewer::{Tool, Viewer};
 
 fn sample(path: &Path, texts: &[&str]) {
@@ -168,6 +168,35 @@ fn searching_keeps_the_focus_and_finds_text_without_accents() {
     // L'indexation se fait en parallèle : la même recherche est relancée jusqu'à la réponse.
     s.until("le résultat", |s| s.ui.query_by_label("Résultat alpha.pdf").is_some());
     assert!(s.ui.query_by_label("Résultat beta.pdf").is_none());
+}
+
+#[test]
+fn pages_are_read_one_by_one_or_two_by_two() {
+    let mut s = Session::start();
+    s.open("alpha");
+    s.click("Affichage");
+    let turn = |s: &mut Session, key| {
+        s.ui.key_press(key);
+        s.ui.run_steps(4);
+        s.viewer().unwrap().current
+    };
+    s.click("Disposition");
+    s.ui.get_by_label_contains("Deux pages").click();
+    s.ui.run_steps(3);
+    assert_eq!(s.app().settings.page_layout, PageLayout::Double);
+    assert_eq!([turn(&mut s, Key::PageDown), turn(&mut s, Key::PageDown), turn(&mut s, Key::PageUp)], [2, 2, 0]);
+    s.click("Disposition");
+    s.ui.get_by_label_contains("Une page").click();
+    s.ui.run_steps(3);
+    s.click("Fenêtre");
+    assert_eq!([turn(&mut s, Key::PageDown), turn(&mut s, Key::PageDown), turn(&mut s, Key::PageUp)], [1, 2, 1]);
+    // La page tient dans la fenêtre : un cran de molette suffit, et ne tourne qu'une page.
+    s.ui.hover_at(pos2(600.0, 500.0));
+    s.ui.run_steps(30);
+    let delta = vec2(0.0, -120.0);
+    s.ui.event(Event::MouseWheel { unit: MouseWheelUnit::Point, delta, phase: TouchPhase::Move, source: MouseWheelSource::Wheel, modifiers: Modifiers::NONE });
+    s.ui.run_steps(12);
+    assert_eq!(s.viewer().unwrap().current, 2);
 }
 
 #[test]

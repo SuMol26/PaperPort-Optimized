@@ -9,6 +9,7 @@ use liasse_devices::ScanSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::command::Command;
+use crate::viewer::Zoom;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeChoice {
@@ -32,6 +33,15 @@ pub enum SortBy {
     Date,
     Size,
     Kind,
+}
+
+/// Façon de poser les pages d'un document ouvert.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageLayout {
+    #[default]
+    Continuous,
+    Single,
+    Double,
 }
 
 /// Volet à gauche du bureau.
@@ -163,6 +173,9 @@ pub struct Settings {
     pub thumb_size: f32,
     pub pane: Pane,
     pub document_window: WindowSize,
+    pub page_layout: PageLayout,
+    /// Zoom d'un document qui s'ouvre.
+    pub first_zoom: Zoom,
     pub scanner: Option<ChosenScanner>,
     pub scan: ScanSettings,
     pub finish: Finish,
@@ -214,6 +227,8 @@ impl Default for Settings {
             thumb_size: 168.0,
             pane: Pane::Folders,
             document_window: WindowSize { size: [1000.0, 780.0], maximized: false },
+            page_layout: PageLayout::Continuous,
+            first_zoom: Zoom::Width,
             scanner: None,
             scan: ScanSettings::default(),
             finish: Finish::default(),

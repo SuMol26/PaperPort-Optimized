@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
-use liasse_core::index::Matching;
+use liasse_core::index::Rules;
 use liasse_core::library::{self, Change, History, NewFile, Stamp};
 use liasse_core::pages;
 use lopdf::{Document, Object, Stream, dictionary};
@@ -164,7 +164,7 @@ fn main() -> anyhow::Result<()> {
     std::thread::sleep(Duration::from_millis(500));
     for text in ["loyer garantie", "Document 777"] {
         timed(&format!("Chercher « {text} » dans 1 000 documents"), || {
-            engine.search(SearchQuery { text: text.into(), scope: vec![docs.clone()], matching: Matching::Words });
+            engine.search(SearchQuery { text: text.into(), scope: vec![docs.clone()], rules: Rules::default() });
             wait(&engine, |e| matches!(e, Event::Search { hits: Ok(h), .. } if !h.is_empty()));
         });
     }

@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **75 faites, 21 en partie, 37 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **81 faites, 21 en partie, 31 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -103,12 +103,12 @@ pour les options absentes de l'édition SE.
 | Aller à une page par son numéro | ✅ |  |
 | Document précédent et suivant du bureau | ✅ |  |
 | Adapter à la hauteur ou à la section visible | 🟡 | À la hauteur |
-| Une page, double page, continue | ⬜ | Liasse affiche les pages en continu |
-| Respecter la casse, mot entier | ⬜ |  |
-| Zoom par défaut au choix | ⬜ |  |
+| Une page, double page, continue | ✅ |  |
+| Respecter la casse, mot entier | ✅ |  |
+| Zoom par défaut au choix | ✅ | Dans les options du bureau |
 | Plusieurs fenêtres, écran partagé | 🟡 | Une fenêtre par document ; pas encore l'écran partagé |
 | Vues précédente et suivante, rotation de l'affichage seul | ⬜ |  |
-| Signets, liens, porte-documents PDF | ⬜ |  |
+| Signets, liens, porte-documents PDF | 🟡 | Signets et liens vers une page ou le web ; pas les porte-documents |
 
 ## Annotations
 
@@ -134,9 +134,9 @@ pour les options absentes de l'édition SE.
 | Nom, titre, auteur, sujet, mots-clés, annotations | ✅ |  |
 | Expression exacte | ✅ |  |
 | Contenu de tous les documents ayant du texte | ✅ | Absent de l'édition SE installée |
-| Résultats | 🟡 | Vignette, nom, dossier, extrait ; pas de tri ni de colonnes |
-| Choix des propriétés à chercher | ⬜ |  |
-| Correspondance approchée | ⬜ |  |
+| Résultats | ✅ | Vignette, nom, dossier, extrait ; cinq façons de les ranger |
+| Choix des propriétés à chercher | ✅ |  |
+| Correspondance approchée | ✅ | Une faute dans un mot court, deux dans un mot long |
 | Index planifié | ⬜ | Édition Professional ; celui de Liasse se met à jour seul |
 
 ## Numérisation

@@ -129,6 +129,11 @@ pub enum Command {
     CopyAnnotation,
     PasteAnnotation,
     HideAnnotations,
+    Layout,
+    LayoutContinuous,
+    LayoutSingle,
+    LayoutDouble,
+    Marks,
 }
 
 pub struct Spec {
@@ -159,6 +164,11 @@ impl Command {
             CopyAnnotation => ("Copier", ph::COPY, "Copier l'annotation choisie (Ctrl+C)", None),
             PasteAnnotation => ("Coller", ph::CLIPBOARD, "Coller l'annotation copiée sur la page affichée (Ctrl+V)", None),
             HideAnnotations => ("Masquer", ph::EYE_SLASH, "Masquer ou montrer les annotations, sans les effacer", None),
+            Layout => ("Disposition", ph::COLUMNS, "Pages à la suite, une seule page ou deux côte à côte", None),
+            LayoutContinuous => ("Pages à la suite", ph::ROWS, "Faire défiler toutes les pages", None),
+            LayoutSingle => ("Une page", ph::FILE, "Une seule page à la fois ; la molette passe à la suivante", None),
+            LayoutDouble => ("Deux pages", ph::BOOK_OPEN, "Deux pages côte à côte, comme un livre", None),
+            Marks => ("Signets", ph::BOOKMARK_SIMPLE, "Montrer la table des signets à la place des pages, s'il y en a une", None),
             Refresh => ("Actualiser", ph::ARROWS_CLOCKWISE, "Relire les dossiers et mettre l'index à jour", Some((NONE, Key::F5))),
             ViewThumbnails => ("En vignettes", ph::SQUARES_FOUR, "Afficher les vignettes", None),
             ViewDetails => ("En liste détaillée", ph::LIST_BULLETS, "Afficher la liste détaillée", None),
@@ -442,6 +452,7 @@ pub const VIEWER_TABS: &[TabSpec] = {
             groups: &[
                 &[One(Back), One(Close)],
                 &[One(ZoomIn), One(ZoomOut), One(FitWidth), One(FitHeight), One(FitPage), One(ActualSize)],
+                &[Menu(Layout, &[LayoutContinuous, LayoutSingle, LayoutDouble]), One(Marks)],
                 &[One(PreviousPage), One(NextPage), Menu(GoToPage, &[FirstPage, NextPage, PreviousPage, LastPage, PageNumber])],
                 &[One(PreviousItem), One(NextItem)],
                 &[One(Enlarge)],
