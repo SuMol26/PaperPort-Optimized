@@ -11,14 +11,21 @@ image.workspace = true
 serde.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
 windows-core = "0.62"
 windows = { version = "0.62", features = [
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
     "Win32_Devices_ImageAcquisition",
     "Win32_Graphics_Gdi",
     "Win32_Storage_Xps",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Registry",
     "Win32_System_Variant",
+    "Win32_System_WinRT",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",
 ] }

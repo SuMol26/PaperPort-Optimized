@@ -1,5 +1,36 @@
 //! Hors de Windows : rien à trouver, rien à commander.
 
+pub mod net {
+    use anyhow::{Result, bail};
+
+    pub fn get(_url: &str) -> Result<Vec<u8>> {
+        bail!("La mise à jour demande Windows.")
+    }
+}
+
+pub mod ocr {
+    use anyhow::{Result, bail};
+    use image::RgbImage;
+
+    use crate::Word;
+
+    pub struct Reader;
+
+    impl Reader {
+        pub fn open() -> Result<Self> {
+            bail!("La lecture du texte demande Windows.")
+        }
+
+        pub fn language(&self) -> Result<String> {
+            Ok(String::new())
+        }
+
+        pub fn read(&self, _image: &RgbImage) -> Result<Vec<Word>> {
+            Ok(Vec::new())
+        }
+    }
+}
+
 pub mod paperport {
     use crate::PaperPortFolder;
 

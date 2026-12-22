@@ -13,6 +13,7 @@ use liasse_core::annot::{self, Annotation, Edit, Shape};
 use liasse_core::engine::{DocInfo, Event, OpenError, PageData, PageKey, ThumbKey};
 use liasse_core::geom::{self, PageGeom};
 use liasse_core::library::{Kind, Stamp, name_of};
+use liasse_core::retouch::Op;
 
 use crate::app::App;
 use crate::command::Command;
@@ -33,6 +34,10 @@ pub enum Tool {
     TextBox,
     Note,
     Stamp,
+    /// Retouche : la zone tracée est gardée, effacée, ou seule à ne pas l'être.
+    Crop,
+    Erase,
+    Keep,
 }
 
 impl Tool {
@@ -48,6 +53,9 @@ impl Tool {
             Command::ToolTextBox => Self::TextBox,
             Command::ToolNote => Self::Note,
             Command::ToolStamp => Self::Stamp,
+            Command::ToolCrop => Self::Crop,
+            Command::ToolErase => Self::Erase,
+            Command::ToolKeep => Self::Keep,
             _ => return None,
         })
     }
@@ -226,7 +234,7 @@ impl Viewer {
     }
 
     pub fn find_text(&mut self, text: String) {
-        if !text.is_empty() && self.kind == Kind::Pdf {
+        if !text.is_empty() {
             self.find.open = true;
             self.find.text = text;
         }
@@ -317,6 +325,11 @@ impl Viewer {
     }
 
     fn geom(&self, page: usize) -> Option<PageGeom> {
+        if self.kind == Kind::Image {
+            let State::Ready(doc) = &self.state else { return None };
+            let [x1, y1] = *doc.sizes.get(page)?;
+            return Some(PageGeom { bounds: geom::Rect { x0: 0.0, y0: 0.0, x1, y1 }, rotation: 0 });
+        }
         self.pages.get(&page)?.data.as_ref().map(|d| d.geom)
     }
 
@@ -491,7 +504,7 @@ impl Viewer {
                 self.find.open = false;
             }
         });
-        if self.find.text != self.find.sent && self.ready() && self.kind == Kind::Pdf {
+        if self.find.text != self.find.sent && self.ready() {
             self.find.sent = self.find.text.clone();
             self.find.found.clear();
             self.find.done = false;
@@ -801,7 +814,7 @@ impl Viewer {
                 width,
                 arrow: self.tool == Tool::Arrow,
             },
-            Tool::Text | Tool::TextBox | Tool::Stamp if big => {
+            Tool::Text | Tool::TextBox | Tool::Stamp | Tool::Crop | Tool::Erase | Tool::Keep if big => {
                 let frame = geom.rect_to_view(area);
                 let frame = Rect::from_min_max(
                     rect.lerp_inside(vec2(frame.x0, frame.y0)),
@@ -810,7 +823,18 @@ impl Viewer {
                 if !stopped {
                     ui.painter().rect(frame, 0.0, p.accent.gamma_multiply(0.12), Stroke::new(1.0, p.accent), StrokeKind::Inside);
                 } else if self.tool == Tool::Text {
-                    app.engine.text(self.path.clone(), self.stamp, page, Some(area));
+                    app.engine.text(self.path.clone(), self.stamp, page, Some(geom.rect_to_view(area)));
+                } else if let Tool::Crop | Tool::Erase | Tool::Keep = self.tool {
+                    let area = geom.rect_to_view(area);
+                    let (label, op) = match self.tool {
+                        Tool::Crop => ("Recadrer", Op::Crop(area)),
+                        Tool::Erase => ("Gommer", Op::EraseInside(area)),
+                        _ => ("Effacer autour", Op::EraseOutside(area)),
+                    };
+                    if self.tool != Tool::Erase {
+                        self.tool = Tool::Hand;
+                    }
+                    app.retouch(vec![self.path.clone()], Some(vec![page]), label, vec![op]);
                 } else if self.tool == Tool::Stamp {
                     self.add_stamp(app, page, area, color);
                 } else {

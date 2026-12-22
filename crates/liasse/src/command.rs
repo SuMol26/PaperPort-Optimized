@@ -90,6 +90,24 @@ pub enum Command {
     OpenWith,
     Options,
     Close,
+    Retouch,
+    Enhance,
+    Straighten,
+    CleanEdges,
+    FillHoles,
+    Despeckle,
+    TrimMargins,
+    ToolCrop,
+    ToolErase,
+    ToolKeep,
+    Adjust,
+    Colors,
+    Grayscale,
+    BlackWhite,
+    InvertColors,
+    Sharpen,
+    Resize,
+    Update,
 }
 
 pub struct Spec {
@@ -188,6 +206,24 @@ impl Command {
             OpenWith => ("Ouvrir avec…", ph::APP_WINDOW, "Choisir le programme qui ouvrira ce document", None),
             Options => ("Options du bureau", ph::GEAR_SIX, "Taille du texte, couleurs, numérisation", None),
             Close => ("Fermer", ph::X_SQUARE, "Fermer ce document. La croix de la fenêtre fait pareil", Some((CTRL, Key::W))),
+            Update => ("Mettre à jour", ph::CLOUD_ARROW_DOWN, "Installer la dernière version de Liasse, puis la rouvrir", None),
+            Retouch => ("Retoucher", ph::MAGIC_WAND, "Améliorer et nettoyer des pages numérisées", None),
+            Enhance => ("Améliorer", ph::SPARKLE, "Fond blanc et texte bien noir, sans rien régler", None),
+            Straighten => ("Redresser", ph::PARALLELOGRAM, "Remettre le texte à l'horizontale", None),
+            CleanEdges => ("Bords noirs", ph::FRAME_CORNERS, "Effacer le noir laissé au bord par le scanner", None),
+            FillHoles => ("Perforations", ph::CIRCLES_THREE_PLUS, "Effacer les trous de perforation", None),
+            Despeckle => ("Taches", ph::DROP_HALF_BOTTOM, "Effacer les points isolés", None),
+            TrimMargins => ("Marges", ph::ARROWS_IN, "Retirer les marges vides", None),
+            ToolCrop => ("Recadrer", ph::CROP, "Tracer la partie de la page à garder", None),
+            ToolErase => ("Gomme", ph::ERASER, "Effacer la zone tracée", None),
+            ToolKeep => ("Effacer autour", ph::SELECTION_INVERSE, "Effacer tout ce qui est hors de la zone tracée", None),
+            Adjust => ("Réglages", ph::SLIDERS, "Luminosité, contraste, couleurs et inclinaison, avec un aperçu", None),
+            Colors => ("Couleurs", ph::PALETTE, "Changer les couleurs de la page", None),
+            Grayscale => ("Niveaux de gris", ph::GRADIENT, "Retirer les couleurs", None),
+            BlackWhite => ("Noir et blanc", ph::CIRCLE_HALF_TILT, "Noir et blanc pur : le fichier le plus léger", None),
+            InvertColors => ("Inverser", ph::SWAP, "Le noir devient blanc, et le blanc noir", None),
+            Sharpen => ("Netteté", ph::TRIANGLE, "Rendre les contours plus nets", None),
+            Resize => ("Taille", ph::RESIZE, "Réduire la résolution, pour un fichier plus léger", None),
         };
         Spec { label, icon, hint, shortcut: shortcut.map(|(m, k)| KeyboardShortcut::new(m, k)) }
     }
@@ -197,11 +233,11 @@ impl Command {
         use Command::*;
         let [r, g, b] = match self {
             NewFolder | AddRoot | Reveal | ToggleFolders | ManageFolders | Explorer | CopyTo | MoveTo | ToolHighlight | ToolNote => [0xFF, 0xC4, 0x3D],
-            Quit | Close | Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
-            Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow => [0x4F, 0xB8, 0x6B],
-            Stack | Unstack | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
-            Undo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
-            ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
+            Quit | Close | ToolErase | ToolKeep | CleanEdges | Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
+            Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow | Update => [0x4F, 0xB8, 0x6B],
+            ToolCrop | TrimMargins | FillHoles | Despeckle | Stack | Unstack | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
+            Straighten | Undo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
+            Retouch | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
             _ => [0x6F, 0xAE, 0xF0],
         };
         Color32::from_rgb(r, g, b)
@@ -251,6 +287,7 @@ pub enum Tab {
     PageEdit,
     PageView,
     Annotation,
+    Retouch,
     PageHelp,
 }
 
@@ -281,6 +318,12 @@ pub const VIEWER_MENU: &[&[Command]] = {
 
 /// Accès rapide de la fenêtre d'image de PaperPort.
 pub const VIEWER_QUICK: [Command; 3] = [Command::Back, Command::Print, Command::Undo];
+
+/// Ce qui se fait sans montrer la page : pour plusieurs documents à la fois.
+pub const RETOUCH: &[Command] = {
+    use Command::*;
+    &[Enhance, Straighten, CleanEdges, FillHoles, Despeckle, TrimMargins, Sharpen, Grayscale, BlackWhite, Resize]
+};
 
 pub const ARRANGE: &[Command] =
     &[Command::SortName, Command::SortSize, Command::SortKind, Command::SortDate];
@@ -320,6 +363,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
                 &[One(CopyTo), One(MoveTo), One(Duplicate)],
                 &[One(Stack), One(Unstack)],
                 &[One(RotateLeft), One(RotateRight), One(Rotate180), One(ToPdf)],
+                &[Menu(Retouch, RETOUCH)],
             ],
         },
         TabSpec {
@@ -327,7 +371,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
             name: "Outils",
             groups: &[&[One(ManageFolders), One(NewFolder)], &[One(Explorer), One(Reveal)]],
         },
-        TabSpec { tab: Tab::Help, name: "Aide", groups: &[&[One(About)]] },
+        TabSpec { tab: Tab::Help, name: "Aide", groups: &[&[One(Update), One(About)]] },
     ]
 };
 
@@ -376,6 +420,15 @@ pub const VIEWER_TABS: &[TabSpec] = {
                     One(ToolStamp),
                 ],
                 &[One(DeleteAnnotation)],
+            ],
+        },
+        TabSpec {
+            tab: Tab::Retouch,
+            name: "Retouche",
+            groups: &[
+                &[One(Enhance), One(Straighten), One(CleanEdges), One(FillHoles), One(Despeckle)],
+                &[One(ToolHand), One(ToolCrop), One(TrimMargins), One(ToolErase), One(ToolKeep)],
+                &[One(Adjust), One(Sharpen), Menu(Colors, &[Grayscale, BlackWhite, InvertColors]), One(Resize)],
             ],
         },
         TabSpec { tab: Tab::PageHelp, name: "Aide", groups: &[&[One(About)]] },

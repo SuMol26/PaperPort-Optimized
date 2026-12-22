@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use crate::windows::{paperport, preview, print, scan};
+pub use crate::windows::{net, ocr, paperport, preview, print, scan};
 
 #[cfg(not(windows))]
 mod absent;
 #[cfg(not(windows))]
-pub use absent::{paperport, preview, print, scan};
+pub use absent::{net, ocr, paperport, preview, print, scan};
 
 /// Dossier affiché par PaperPort.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +24,16 @@ pub struct PaperPortFolder {
     /// Nom affiché. Vide quand PaperPort montre celui du dossier.
     pub name: String,
     pub path: PathBuf,
+}
+
+/// Mot lu sur une image.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    pub text: String,
+    /// Gauche, haut, droite et bas, de 0 à 1.
+    pub area: [f32; 4],
+    /// Numéro de la ligne de texte dans la page.
+    pub line: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

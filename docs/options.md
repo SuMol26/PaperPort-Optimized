@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **36 faites, 19 en partie, 78 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **45 faites, 24 en partie, 64 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -88,7 +88,7 @@ pour les options absentes de l'édition SE.
 | Garder les originaux après l'empilage | ⬜ | Liasse les met à la corbeille |
 | Insérer un document à la page affichée, par glisser-déposer | ⬜ |  |
 | Copier et coller des pages | ⬜ |  |
-| Recadrer les pages d'un PDF | ⬜ |  |
+| Recadrer les pages d'un PDF | ✅ |  |
 | Numéroter les pages | ⬜ |  |
 | PDF vide, au format choisi | ⬜ |  |
 
@@ -158,25 +158,25 @@ pour les options absentes de l'édition SE.
 
 | Option | État | Remarque |
 |---|---|---|
-| Sélection, recadrer, effacer l'intérieur ou l'extérieur, gomme | ⬜ |  |
-| Redresser, à la main ou automatiquement | ⬜ |  |
-| Recadrage automatique, bordures noires, perforations | ⬜ |  |
-| Améliorer automatiquement, neuf variantes au choix | ⬜ |  |
-| Luminosité, contraste, couleur, nuances, netteté | ⬜ |  |
-| Points blanc et noir | ⬜ |  |
-| Convertir les couleurs, inverser | ⬜ |  |
-| Renforcer les lignes, supprimer les parasites, nettoyer | ⬜ |  |
+| Sélection, recadrer, effacer l'intérieur ou l'extérieur, gomme | ✅ | La gomme efface la zone tracée |
+| Redresser, à la main ou automatiquement | ✅ |  |
+| Recadrage automatique, bordures noires, perforations | ✅ |  |
+| Améliorer automatiquement, neuf variantes au choix | 🟡 | Une seule version, sans variantes |
+| Luminosité, contraste, couleur, nuances, netteté | 🟡 | Sans les nuances |
+| Points blanc et noir | ✅ | « Plus de noir » et « Plus de blanc » dans les réglages |
+| Convertir les couleurs, inverser | ✅ |  |
+| Renforcer les lignes, supprimer les parasites, nettoyer | 🟡 | Pas le renforcement des lignes |
 | Yeux rouges | ⬜ |  |
-| Redimensionner, changer la résolution | ⬜ |  |
-| Appliquer à plusieurs documents à la fois | ⬜ |  |
+| Redimensionner, changer la résolution | ✅ | En pourcentage |
+| Appliquer à plusieurs documents à la fois | ✅ |  |
 
 ## OCR et conversion
 
 | Option | État | Remarque |
 |---|---|---|
-| Copier ou afficher le texte d'une image | ⬜ |  |
-| PDF image avec recherches | ⬜ |  |
-| Choix de la langue (environ 120) | ⬜ |  |
+| Copier ou afficher le texte d'une image | ✅ | Par la reconnaissance de texte de Windows, sur l'ordinateur |
+| PDF image avec recherches | 🟡 | Trouvé et surligné dans Liasse ; le texte n'est pas écrit dans le PDF |
+| Choix de la langue (environ 120) | 🟡 | Celle de Windows ; pas de choix dans Liasse |
 | Sortie Word, Excel, RTF, HTML, WordPerfect, texte, CSV | ⬜ |  |
 | Compression MRC | ⬜ | Grisé dans l'édition SE |
 

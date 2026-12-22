@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
-use image::{DynamicImage, ImageDecoder};
+use image::{DynamicImage, ImageDecoder, RgbImage};
 use lopdf::{Dictionary, Document, Object, ObjectId, SaveOptions, Stream, dictionary, text_string};
 
-use crate::images;
+use crate::geom::{PageGeom, Rect};
 use crate::library::Kind;
+use crate::retouch::{self, Op};
+use crate::images;
 
 /// Ouvre un PDF pour le modifier.
 pub fn open(path: &Path) -> Result<Document> {
@@ -348,14 +350,157 @@ pub fn from_image(path: &Path) -> Result<Document> {
     Ok(doc)
 }
 
-/// Page numérisée, à sa taille réelle. Une couleur ou un gris est gardé en JPEG, un noir et
-/// blanc sans perte.
+/// Retouche des pages. `render` dessine une page à l'endroit, sans ses annotations, à la
+/// largeur demandée. Un recadrage ne fait que réduire la partie visible.
+pub fn retouch(
+    path: &Path,
+    pages: Option<&[usize]>,
+    ops: &[Op],
+    mut render: impl FnMut(usize, u32) -> Result<RgbImage>,
+) -> Result<Vec<u8>> {
+    let mut doc = open(path)?;
+    let all = flatten(&mut doc)?;
+    let pages: Vec<usize> = pages.map_or_else(|| (0..all.len()).collect(), <[_]>::to_vec);
+    let ids = pick(&all, &pages)?;
+    let only_cut = ops.iter().all(|op| matches!(op, Op::Crop(_) | Op::TrimMargins));
+    let mut changed = 0;
+    for (&number, id) in pages.iter().zip(ids) {
+        let geom = geometry(&doc, id);
+        let [width, _] = geom.display_size();
+        let scan = scan_resolution(&doc, id, &geom);
+        if scan.is_none() && !only_cut {
+            continue;
+        }
+        changed += 1;
+        let sharp = scan.unwrap_or(72.0).clamp(72.0, 600.0);
+        let mut area = Rect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 };
+        let mut image: Option<RgbImage> = None;
+        for &op in ops {
+            if let Op::Crop(cut) = op {
+                area = within(area, cut);
+                continue;
+            }
+            let current = match image.take() {
+                Some(image) => image,
+                None => render(number, (width * sharp / 72.0).round().max(1.0) as u32)?,
+            };
+            image = Some(if op == Op::TrimMargins {
+                area = retouch::margins(&current).map_or(area, |cut| within(area, cut));
+                current
+            } else {
+                retouch::apply(current, op)
+            });
+        }
+        if let Some(image) = image.filter(|_| !only_cut) {
+            replace_image(&mut doc, id, &geom, image)?;
+        }
+        let r = geom.rect_to_pdf(area);
+        ensure!(r.width() >= 10.0 && r.height() >= 10.0, "La zone à garder est trop petite.");
+        doc.get_dictionary_mut(id)?.set("CropBox", vec![r.x0.into(), r.y0.into(), r.x1.into(), r.y1.into()]);
+    }
+    ensure!(changed > 0, "Seules les pages numérisées se retouchent. Celle-ci contient du texte ou un dessin.");
+    to_bytes(&mut doc)
+}
+
+/// `cut` est donnée dans `area`, qui est elle-même une partie de la page.
+fn within(area: Rect, cut: Rect) -> Rect {
+    let x = |v: f32| area.x0 + v.clamp(0.0, 1.0) * area.width();
+    let y = |v: f32| area.y0 + v.clamp(0.0, 1.0) * area.height();
+    Rect { x0: x(cut.x0), y0: y(cut.y0), x1: x(cut.x1), y1: y(cut.y1) }
+}
+
+/// Partie visible d'une page dont les attributs hérités ont été recopiés par `flatten`.
+fn geometry(doc: &Document, page: ObjectId) -> PageGeom {
+    let page = doc.get_dictionary(page).ok();
+    let area = |key: &[u8]| -> Option<Rect> {
+        let values = page?.get_deref(key, doc).and_then(Object::as_array).ok()?;
+        let v: Vec<f32> = values.iter().filter_map(|v| doc.dereference(v).ok()?.1.as_float().ok()).collect();
+        let [a, b, c, d] = v[..] else { return None };
+        Some(Rect::from_points([a, b], [c, d])).filter(|r| r.width() > 0.0 && r.height() > 0.0)
+    };
+    let media = area(b"MediaBox").unwrap_or(Rect { x0: 0.0, y0: 0.0, x1: 612.0, y1: 792.0 });
+    let bounds = area(b"CropBox").map_or(media, |crop| Rect {
+        x0: crop.x0.max(media.x0),
+        y0: crop.y0.max(media.y0),
+        x1: crop.x1.min(media.x1),
+        y1: crop.y1.min(media.y1),
+    });
+    let bounds = if bounds.width() > 0.0 && bounds.height() > 0.0 { bounds } else { media };
+    let turn = page.and_then(|p| p.get_deref(b"Rotate", doc).and_then(Object::as_float).ok()).unwrap_or(0.0);
+    PageGeom { bounds, rotation: (turn as i64).rem_euclid(360) as u16 }
+}
+
+/// Points par pouce de l'image qui couvre la page. Rien pour une page de texte ou de dessin.
+fn scan_resolution(doc: &Document, page: ObjectId, geom: &PageGeom) -> Option<f32> {
+    let resources = doc.get_dictionary(page).ok()?.get_deref(b"Resources", doc).and_then(Object::as_dict).ok()?;
+    let objects = resources.get_deref(b"XObject", doc).and_then(Object::as_dict).ok()?;
+    let [short, long] = sorted([geom.bounds.width(), geom.bounds.height()]);
+    objects
+        .iter()
+        .filter_map(|(_, object)| {
+            let dict = &doc.dereference(object).ok()?.1.as_stream().ok()?.dict;
+            let side = |key: &[u8]| dict.get_deref(key, doc).and_then(Object::as_float).ok();
+            let [w, h] = sorted([side(b"Width")?, side(b"Height")?]);
+            Some((w * 72.0 / short).min(h * 72.0 / long))
+        })
+        .filter(|&dpi| dpi >= 60.0)
+        .max_by(f32::total_cmp)
+}
+
+fn sorted([a, b]: [f32; 2]) -> [f32; 2] {
+    if a > b { [b, a] } else { [a, b] }
+}
+
+/// Le contenu de la page devient cette image. Ses annotations restent où elles sont.
+fn replace_image(doc: &mut Document, page: ObjectId, geom: &PageGeom, image: RgbImage) -> Result<()> {
+    let image = match geom.rotation {
+        90 => image::imageops::rotate270(&image),
+        180 => image::imageops::rotate180(&image),
+        270 => image::imageops::rotate90(&image),
+        _ => image,
+    };
+    let stream = scan_stream(doc, image.into())?;
+    let image = doc.add_object(stream);
+    let Rect { x0, y0, .. } = geom.bounds;
+    let content = format!("q {:.3} 0 0 {:.3} {x0:.3} {y0:.3} cm /Im0 Do Q", geom.bounds.width(), geom.bounds.height());
+    let content = doc.add_object(Stream::new(Dictionary::new(), content.into_bytes()));
+    let page = doc.get_dictionary_mut(page)?;
+    page.set("Contents", content);
+    page.set("Resources", dictionary! { "XObject" => dictionary! { "Im0" => image } });
+    Ok(())
+}
+
+/// Retouche un fichier d'image, et le rend dans le même format.
+pub fn retouch_image(path: &Path, ops: &[Op]) -> Result<Vec<u8>> {
+    ensure!(images::page_count(path)? == 1, "Convertissez d'abord cette image de plusieurs pages en PDF.");
+    let format = image::ImageFormat::from_path(path)?;
+    let mut image = images::load(path, 0)?.into_rgb8();
+    for &op in ops {
+        image = retouch::apply(image, op);
+    }
+    images::to_format(image.into(), format)
+}
+
+/// Page numérisée, à sa taille réelle.
 pub fn scanned_page(image: DynamicImage, resolution: u32) -> Result<Vec<u8>> {
     let mut doc = Document::with_version("1.5");
     let (width, height) = (image.width(), image.height());
+    let stream = scan_stream(&mut doc, image)?;
+    let scale = 72.0 / resolution.max(1) as f32;
+    let page = image_page(&mut doc, stream, [width as f32 * scale, height as f32 * scale], 0);
+    finish(&mut doc, &[page])?;
+    to_bytes(&mut doc)
+}
+
+/// Une couleur ou un gris est gardé en JPEG, un noir et blanc sans perte.
+fn scan_stream(doc: &mut Document, image: DynamicImage) -> Result<Stream> {
+    let (width, height) = (image.width(), image.height());
+    // Une image en couleur peut ne contenir que des gris.
+    let gray = !image.color().has_color() || image.to_rgb8().pixels().all(|p| p.0[0] == p.0[1] && p.0[1] == p.0[2]);
+    let image = if gray { image.into_luma8().into() } else { image };
     let bilevel = !image.color().has_color() && image.to_luma8().iter().all(|&v| v == 0 || v == 255);
-    let stream = if bilevel {
-        encode(&mut doc, image)?
+    Ok(if bilevel {
+        encode(doc, image)?
     } else {
         let color = if image.color().has_color() { "DeviceRGB" } else { "DeviceGray" };
         let image = match image.color().has_color() {
@@ -367,11 +512,7 @@ pub fn scanned_page(image: DynamicImage, resolution: u32) -> Result<Vec<u8>> {
         let mut dict = image_dict(width, height, color.into(), 8);
         dict.set("Filter", "DCTDecode");
         Stream::new(dict, bytes).with_compression(false)
-    };
-    let scale = 72.0 / resolution.max(1) as f32;
-    let page = image_page(&mut doc, stream, [width as f32 * scale, height as f32 * scale], 0);
-    finish(&mut doc, &[page])?;
-    to_bytes(&mut doc)
+    })
 }
 
 /// Réunit des PDF déjà en mémoire, dans l'ordre.

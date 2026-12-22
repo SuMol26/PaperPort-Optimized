@@ -4,7 +4,7 @@
 //! ne l'est plus est abandonné : faire défiler vite ne crée pas de file d'attente.
 //!
 //! PDFium n'accepte qu'un fil à la fois ; un fil dédié lui est réservé, avec cet ordre
-//! de priorité : ouverture, pages visibles, recherche dans la page, vignettes, index.
+//! de priorité : ouverture, pages visibles, recherche dans la page, vignettes, pages à lire, index.
 //! Les images et les vignettes déjà en cache passent par un groupe de fils à part.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -15,15 +15,16 @@ use std::thread;
 use anyhow::{Context, Result, anyhow, ensure};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use image::{DynamicImage, RgbImage, RgbaImage};
+use liasse_devices::{Word, ocr};
 use pdfium_render::prelude::*;
 
 use crate::annot::Existing;
 use crate::geom::{PageGeom, Rect};
-use crate::index::{Hit, Index, Matching, Record};
+use crate::index::{Hit, Index, Matching, Record, Unread};
 use crate::library::{Kind, Stamp, walk};
 use crate::pages::Info;
 use crate::thumbs::{self, ThumbCache};
-use crate::{images, library, pdfium, preview};
+use crate::{images, library, pdfium, preview, words};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ThumbKey {
@@ -73,7 +74,13 @@ pub enum Event {
     Search { query: String, hits: Result<Vec<Hit>, String> },
     /// Documents restant à indexer.
     Indexing { left: usize },
+    /// Pages numérisées dont le texte reste à lire. `ready` est faux quand rien, sur cet
+    /// ordinateur, ne sait les lire.
+    Reading { left: usize, ready: bool },
 }
+
+/// Lit le texte d'une image.
+pub type ReadPage = Box<dyn FnMut(&RgbImage) -> Result<Vec<Word>>>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchQuery {
@@ -89,7 +96,7 @@ enum Job {
     /// Première page approchée d'un document de bureautique.
     Preview { key: ThumbKey, pdf: Vec<u8> },
     Sizes { path: PathBuf, stamp: Stamp, reply: Sender<Result<Vec<[f32; 2]>>> },
-    Render { path: PathBuf, stamp: Stamp, page: usize, width: u32, reply: Sender<Result<RgbaImage>> },
+    Render { path: PathBuf, stamp: Stamp, page: usize, width: u32, notes: bool, reply: Sender<Result<RgbaImage>> },
 }
 
 struct Find {
@@ -112,7 +119,14 @@ struct Queue {
     jobs: VecDeque<Job>,
     find: Option<Find>,
     index: VecDeque<(PathBuf, Stamp)>,
+    /// Pages à dessiner pour en lire le texte : après tout ce qui est visible.
+    scans: VecDeque<Scan>,
     stop: bool,
+}
+
+struct Scan {
+    page: Unread,
+    reply: Sender<Result<RgbImage>>,
 }
 
 struct Shared {
@@ -158,6 +172,19 @@ pub struct Engine {
 impl Engine {
     /// `data` reçoit le cache des vignettes et l'index. `notify` est appelé à chaque événement.
     pub fn start(data: &Path, notify: impl Fn() + Send + Sync + 'static) -> Result<Self> {
+        Self::start_with(data, notify, || {
+            let reader = ocr::Reader::open()?;
+            Ok(Box::new(move |image| reader.read(image)))
+        })
+    }
+
+    /// Comme [`Engine::start`], avec un autre lecteur de texte. `reader` est appelé sur le fil
+    /// qui s'en servira.
+    pub fn start_with(
+        data: &Path,
+        notify: impl Fn() + Send + Sync + 'static,
+        reader: impl FnOnce() -> Result<ReadPage> + Send + 'static,
+    ) -> Result<Self> {
         std::fs::create_dir_all(data)?;
         let (thumbs_db, index_db) = (data.join("vignettes.db"), data.join("index.db"));
         // Première ouverture ici : les fils trouvent ensuite les tables en place.
@@ -187,7 +214,13 @@ impl Engine {
             spawn("images", Box::new(move || image_worker(&shared, &cache)))?;
         }
         let (s, cache, index) = (shared.clone(), ThumbCache::open(&thumbs_db)?, Index::open(&index_db)?);
-        spawn("pdf", Box::new(move || PdfWorker::new(s, cache, index).run()))?;
+        let (unread, news) = crossbeam_channel::bounded(1);
+        // Des pages d'une séance précédente attendent peut-être.
+        let _ = unread.try_send(());
+        spawn("pdf", Box::new(move || PdfWorker::new(s, cache, index, unread).run()))?;
+
+        let (s, index) = (shared.clone(), Index::open(&index_db)?);
+        spawn("lecture", Box::new(move || reading_worker(&s, index, &news, reader)))?;
 
         // Un fil à part : l'aperçu d'une vidéo peut prendre plusieurs secondes.
         let (s, cache) = (shared.clone(), ThumbCache::open(&thumbs_db)?);
@@ -232,9 +265,10 @@ impl Engine {
                     }
                 }
                 let left = stale.len();
+                // Annoncé avant de commencer : sinon « 0 à lire » pourrait arriver en premier.
+                s.send(Event::Indexing { left });
                 s.lock().index = stale.into();
                 s.wake.notify_all();
-                s.send(Event::Indexing { left });
                 // Une très grande arborescence ne doit pas occuper le disque sans arrêt.
                 let pause = std::time::Instant::now() + (start.elapsed() * 4).min(std::time::Duration::from_secs(60));
                 if start.elapsed().as_millis() > 500 {
@@ -324,6 +358,15 @@ impl Engine {
 
     /// Page prête à imprimer, large de `width` pixels au plus. Attend aussi la réponse.
     pub fn render(&self, path: &Path, stamp: Stamp, page: usize, width: u32) -> Result<RgbImage> {
+        self.draw(path, stamp, page, width, true)
+    }
+
+    /// La même, sans ses annotations.
+    pub fn render_bare(&self, path: &Path, stamp: Stamp, page: usize, width: u32) -> Result<RgbImage> {
+        self.draw(path, stamp, page, width, false)
+    }
+
+    fn draw(&self, path: &Path, stamp: Stamp, page: usize, width: u32, notes: bool) -> Result<RgbImage> {
         if Kind::of(path) == Kind::Image {
             return guard(|| {
                 let image = flatten_alpha(images::load(path, page)?);
@@ -336,11 +379,11 @@ impl Engine {
             });
         }
         let (reply, answer) = crossbeam_channel::bounded(1);
-        self.job(Job::Render { path: path.into(), stamp, page, width, reply });
+        self.job(Job::Render { path: path.into(), stamp, page, width, notes, reply });
         Ok(DynamicImage::from(answer.recv()??).into_rgb8())
     }
 
-    /// Texte d'une page, ou d'une zone donnée en points PDF.
+    /// Texte d'une page, ou d'une zone en coordonnées affichées (0 à 1).
     pub fn text(&self, path: PathBuf, stamp: Stamp, page: usize, area: Option<Rect>) {
         self.job(Job::Text { path, stamp, page, area });
     }
@@ -542,6 +585,7 @@ fn flatten_alpha(image: DynamicImage) -> RgbImage {
 
 enum PdfWork {
     Job(Job),
+    Scan(Scan),
     Page(PageKey),
     Thumb(ThumbKey),
     /// Page suivante de la recherche en cours.
@@ -559,6 +603,87 @@ struct Indexing {
     left: usize,
 }
 
+/// Côté le plus long d'une page dessinée pour être lue : 300 points par pouce en A4.
+const SCAN_SIDE: f32 = 3508.0;
+/// En dessous, une image est un logo ou une icône.
+const SMALLEST_SCAN: f32 = 400.0;
+/// Une page qui a moins de lettres que cela, et une image, est un scan.
+const FEW_LETTERS: usize = 25;
+
+fn reading_worker(
+    shared: &Shared,
+    mut index: Index,
+    news: &Receiver<()>,
+    reader: impl FnOnce() -> Result<ReadPage>,
+) {
+    let mut reader = Some(reader);
+    let mut read: Option<ReadPage> = None;
+    // Fichiers absents ou illisibles : pas deux fois dans la même séance.
+    let mut skipped: HashSet<(PathBuf, Stamp, usize)> = HashSet::new();
+    while news.recv().is_ok() {
+        loop {
+            let Ok(mut pages) = index.unread() else { break };
+            pages.retain(|p| !skipped.contains(&(p.path.clone(), p.stamp, p.page)));
+            if pages.is_empty() {
+                break;
+            }
+            if let Some(reader) = reader.take() {
+                read = reader().ok();
+            }
+            let Some(read) = &mut read else {
+                shared.send(Event::Reading { left: pages.len(), ready: false });
+                break;
+            };
+            let total = pages.len();
+            for (done, page) in pages.into_iter().enumerate() {
+                if done % 5 == 0 {
+                    shared.send(Event::Reading { left: total - done, ready: true });
+                }
+                let start = std::time::Instant::now();
+                let Some(image) = scan_image(shared, &page) else { return };
+                let kept = image.and_then(|image| guard(|| read(&image))).and_then(|words| index.read(&page, &words));
+                if kept.is_err() {
+                    skipped.insert((page.path, page.stamp, page.page));
+                }
+                // Laisse souffler l'ordinateur, et passe d'abord aux documents tout juste arrivés.
+                thread::sleep((start.elapsed() / 2).min(std::time::Duration::from_secs(1)));
+                if shared.lock().stop {
+                    return;
+                }
+                if news.try_recv().is_ok() {
+                    break;
+                }
+            }
+        }
+        if read.is_some() {
+            shared.send(Event::Reading { left: 0, ready: true });
+        }
+    }
+}
+
+/// Image d'une page à lire. Rien quand le programme se ferme.
+fn scan_image(shared: &Shared, page: &Unread) -> Option<Result<RgbImage>> {
+    if Stamp::of(&page.path).ok() != Some(page.stamp) || !library::on_disk(&page.path) {
+        return Some(Err(anyhow!("document absent ou modifié")));
+    }
+    if Kind::of(&page.path) == Kind::Image {
+        return Some(guard(|| {
+            Ok(flatten_alpha(images::shrink(images::load(&page.path, page.page)?, SCAN_SIDE as u32)))
+        }));
+    }
+    let (reply, answer) = crossbeam_channel::bounded(1);
+    shared.lock().scans.push_back(Scan { page: page.clone(), reply });
+    shared.wake.notify_all();
+    loop {
+        match answer.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(image) => return Some(image),
+            Err(e) if e.is_disconnected() => return None,
+            Err(_) if shared.lock().stop => return None,
+            Err(_) => {}
+        }
+    }
+}
+
 /// Au-delà, le texte d'un document n'est plus ajouté à l'index.
 const MAX_TEXT: usize = 16 << 20;
 /// Un document par fenêtre ouverte, pour les cas courants.
@@ -571,10 +696,12 @@ struct PdfWorker {
     docs: VecDeque<(PathBuf, Stamp, PdfDocument<'static>)>,
     passwords: HashMap<PathBuf, String>,
     indexing: Option<Indexing>,
+    /// Prévient que des pages attendent d'être lues.
+    unread: Sender<()>,
 }
 
 impl PdfWorker {
-    fn new(shared: Arc<Shared>, cache: ThumbCache, index: Index) -> Self {
+    fn new(shared: Arc<Shared>, cache: ThumbCache, index: Index, unread: Sender<()>) -> Self {
         Self {
             shared,
             cache,
@@ -582,6 +709,7 @@ impl PdfWorker {
             docs: VecDeque::new(),
             passwords: HashMap::new(),
             indexing: None,
+            unread,
         }
     }
 
@@ -592,6 +720,18 @@ impl PdfWorker {
             let Some(work) = shared.next(|q| pick_pdf(q, resume)) else { return };
             match work {
                 PdfWork::Job(job) => self.job(job),
+                PdfWork::Scan(Scan { page, reply }) => {
+                    let image = guard(|| {
+                        self.with(&page.path, page.stamp, |doc| {
+                            let page = doc.pages().get(page.page as PdfPageIndex)?;
+                            let (w, h) = (page.width().value.max(1.0), page.height().value.max(1.0));
+                            let scale = (SCAN_SIDE / w.max(h)).min(300.0 / 72.0);
+                            let config = PdfRenderConfig::new().set_target_width((w * scale).round().max(1.0) as Pixels);
+                            Ok(DynamicImage::from(render(&page, config)?).into_rgb8())
+                        })
+                    });
+                    let _ = reply.send(image);
+                }
                 PdfWork::Page(key) => {
                     let (image, data) = match guard(|| self.page(&key)) {
                         Ok((image, data)) => (Ok(image), Some(data)),
@@ -635,15 +775,24 @@ impl PdfWorker {
                 self.shared.send(Event::Opened { path, stamp, result });
             }
             Job::Text { path, stamp, page, area } => {
+                // Une page numérisée n'a pas de texte à elle : celui que Liasse y a lu.
+                let read = || {
+                    let words = self.index.words(&path, stamp, page).unwrap_or_default();
+                    words::text(&words, area)
+                };
+                if Kind::of(&path) == Kind::Image {
+                    self.shared.send(Event::Text { text: read() });
+                    return;
+                }
+                let read = read();
                 let text = guard(|| {
                     let page = self.document(&path, stamp)?.pages().get(page as PdfPageIndex)?;
                     let text = page.text()?;
-                    Ok(match area {
-                        Some(area) => text.inside_rect(PdfRect::new_from_values(area.y0, area.x0, area.y1, area.x1)),
-                        None => text.all(),
-                    })
+                    let geom = geometry(&page)?;
+                    Ok(text_inside(&text, area.map_or(geom.bounds, |area| geom.rect_to_pdf(area))))
                 });
-                self.shared.send(Event::Text { text: text.unwrap_or_default() });
+                let text = text.unwrap_or_default();
+                self.shared.send(Event::Text { text: if text.trim().is_empty() { read } else { text } });
             }
             Job::Preview { key, pdf } => {
                 let made = guard(|| {
@@ -659,10 +808,11 @@ impl PdfWorker {
                 });
                 let _ = reply.send(sizes);
             }
-            Job::Render { path, stamp, page, width, reply } => {
+            Job::Render { path, stamp, page, width, notes, reply } => {
                 let image = guard(|| {
                     let page = self.document(&path, stamp)?.pages().get(page as PdfPageIndex)?;
-                    render(&page, PdfRenderConfig::new().set_target_width(width as Pixels))
+                    let config = PdfRenderConfig::new().set_target_width(width as Pixels);
+                    render(&page, config.render_annotations(notes))
                 });
                 let _ = reply.send(image);
             }
@@ -757,32 +907,44 @@ impl PdfWorker {
     }
 
     fn thumb(&mut self, key: &ThumbKey) -> Result<(RgbImage, u32)> {
-        let cached = self.docs.iter().any(|(p, s, _)| *p == key.path && *s == key.stamp);
-        let transient;
-        let doc = if cached {
-            self.document(&key.path, key.stamp)?
-        } else {
-            transient = self.load(&key.path).map_err(|e| match e {
-                OpenError::Password => anyhow!("protégé"),
-                OpenError::Other(e) => anyhow!(e),
-            })?;
-            &transient
-        };
-        let page = doc.pages().get(key.page as PdfPageIndex)?;
-        Ok((thumbnail(&page)?, doc.pages().len() as u32))
+        self.with(&key.path, key.stamp, |doc| {
+            let page = doc.pages().get(key.page as PdfPageIndex)?;
+            Ok((thumbnail(&page)?, doc.pages().len() as u32))
+        })
+    }
+
+    /// Se sert du document s'il est ouvert, sinon l'ouvre pour cette seule fois.
+    fn with<T>(&mut self, path: &Path, stamp: Stamp, work: impl FnOnce(&PdfDocument) -> Result<T>) -> Result<T> {
+        if self.docs.iter().any(|(p, s, _)| p == path && *s == stamp) {
+            return work(self.document(path, stamp)?);
+        }
+        let doc = self.load(path).map_err(|e| match e {
+            OpenError::Password => anyhow!("protégé"),
+            OpenError::Other(e) => anyhow!(e),
+        })?;
+        work(&doc)
     }
 
     fn find(&mut self, path: &Path, stamp: Stamp, query: &str, page: usize) -> Result<Vec<Rect>> {
+        let read = words::find(&self.index.words(path, stamp, page)?, query);
+        if Kind::of(path) == Kind::Image {
+            return Ok(read);
+        }
         let page = self.document(path, stamp)?.pages().get(page as PdfPageIndex)?;
         let geom = geometry(&page)?;
         let text = page.text()?;
         let search = text.search(query, &PdfSearchOptions::new())?;
-        Ok(search
+        let mut found: Vec<Rect> = search
             .iter(PdfSearchDirection::SearchForward)
             .flat_map(|segments| {
                 segments.iter().map(|s| geom.rect_to_view(rect(&s.bounds()))).collect::<Vec<_>>()
             })
-            .collect())
+            .collect();
+        // Une page est numérisée ou ne l'est pas : jamais deux fois le même passage.
+        if found.is_empty() {
+            found = read;
+        }
+        Ok(found)
     }
 
     fn start_index(&mut self, path: PathBuf, stamp: Stamp, left: usize) {
@@ -802,6 +964,13 @@ impl PdfWorker {
             self.indexing = Some(Indexing { path, stamp, doc, record, next: 0, left });
             return;
         }
+        if Kind::of(&path) == Kind::Image
+            && library::on_disk(&path)
+            && let Ok(sizes) = guard(|| images::page_sizes(&path))
+        {
+            record.pages = sizes.len() as u32;
+            record.scans = (0..).zip(&sizes).filter(|(_, [w, h])| w.min(*h) >= SMALLEST_SCAN).map(|(n, _)| n).collect();
+        }
         // Protégé, illisible ou sans texte : au moins trouvable par son nom.
         let _ = self.index.put(&path, stamp, &record);
         self.indexed(left);
@@ -812,7 +981,15 @@ impl PdfWorker {
         if current.next < current.record.pages as usize && current.record.body.len() < MAX_TEXT {
             let _ = guard(|| {
                 let page = current.doc.pages().get(current.next as PdfPageIndex)?;
-                current.record.body.push_str(&page.text()?.all());
+                let text = text_inside(&page.text()?, geometry(&page)?.bounds);
+                if text.chars().filter(|c| c.is_alphanumeric()).take(FEW_LETTERS).count() < FEW_LETTERS
+                    && page.objects().iter().any(|o| {
+                        matches!(o.object_type(), PdfPageObjectType::Image | PdfPageObjectType::XObjectForm)
+                    })
+                {
+                    current.record.scans.push(current.next as u32);
+                }
+                current.record.body.push_str(&text);
                 current.record.body.push('\n');
                 for contents in page.annotations().iter().filter_map(|a| a.contents()) {
                     current.record.notes.push_str(&contents);
@@ -829,6 +1006,10 @@ impl PdfWorker {
     }
 
     fn indexed(&self, left: usize) {
+        // Un scan qui vient d'arriver est lu sans attendre la fin de l'index.
+        if left == 0 || left.is_multiple_of(50) {
+            let _ = self.unread.try_send(());
+        }
         if left == 0 {
             self.shared.send(Event::Indexing { left: 0 });
         }
@@ -862,6 +1043,9 @@ fn pick_pdf(q: &mut Queue, resume: bool) -> Option<PdfWork> {
     if !q.pdf_thumbs.is_empty() {
         return Some(PdfWork::Thumb(q.pdf_thumbs.remove(0)));
     }
+    if let Some(scan) = q.scans.pop_front() {
+        return Some(PdfWork::Scan(scan));
+    }
     if resume {
         return Some(PdfWork::IndexPage);
     }
@@ -881,6 +1065,11 @@ fn render(page: &PdfPage, config: PdfRenderConfig) -> Result<RgbaImage> {
     let bitmap = page.render_with_config(&config)?;
     RgbaImage::from_raw(bitmap.width() as u32, bitmap.height() as u32, bitmap.as_rgba_bytes())
         .context("rendu incomplet")
+}
+
+/// `PdfPageText::all` suppose que la page commence en (0, 0) : faux dès qu'elle est recadrée.
+fn text_inside(text: &PdfPageText, area: Rect) -> String {
+    text.inside_rect(PdfRect::new_from_values(area.y0, area.x0, area.y1, area.x1))
 }
 
 fn rect(r: &PdfRect) -> Rect {

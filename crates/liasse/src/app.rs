@@ -14,11 +14,12 @@ use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
 use liasse_core::index::{Hit, Matching};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
 use liasse_core::pages::{self, Info};
+use liasse_core::retouch::Op;
 use liasse_devices::{PaperPortFolder, paperport};
 
 use crate::command::{Command, DESKTOP_TABS, Entry, MAIN_MENU, Tab, TabSpec, VIEWER_MENU, VIEWER_QUICK, VIEWER_TABS};
 use crate::desktop::Desktop;
-use crate::dialog::{Dialog, TextTarget};
+use crate::dialog::{Adjusting, Dialog, TextTarget};
 use crate::scan::{Listing, Request, Scanner};
 use crate::devices::{Capture, News, Scanners};
 use crate::settings::{Pane, QUICK, Root, Settings, SortBy, ThemeChoice, ViewMode, paperport_folder};
@@ -47,6 +48,7 @@ enum Message {
     Picked(ViewportId, Picked),
     PaperPort(Vec<PaperPortFolder>),
     Device(News),
+    Update(crate::update::News),
 }
 
 /// Boîte aux lettres des autres fils : chaque message réveille l'interface.
@@ -60,6 +62,10 @@ impl Post {
     fn send(&self, message: Message) {
         let _ = self.outbox.send(message);
         self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    pub fn update(&self, news: crate::update::News) {
+        self.send(Message::Update(news));
     }
 
     pub fn device(&self, news: News) {
@@ -87,6 +93,8 @@ enum Picked {
     Insert(PathBuf, usize, PathBuf),
     CopyTo(Vec<PathBuf>, PathBuf),
     MoveTo(Vec<PathBuf>, PathBuf),
+    /// Page réduite, pour l'aperçu des réglages.
+    Sample(image::RgbImage),
 }
 
 /// Documents copiés ou coupés, à coller dans un autre dossier.
@@ -155,10 +163,13 @@ pub struct App {
     pub scanners: Scanners,
     pub capture: Option<Capture>,
     pub printing: Option<String>,
+    pub update: crate::update::State,
     icon: Arc<egui::IconData>,
     toasts: Vec<Toast>,
     clipboard: Option<Clipboard>,
     indexing: usize,
+    /// Pages numérisées à lire, et si cet ordinateur sait le faire.
+    reading: (usize, bool),
     now: f64,
     /// Ce qui dessine la fenêtre, pour l'indiquer dans « À propos ».
     pub graphics: String,
@@ -226,10 +237,12 @@ impl App {
             scanners: Scanners::default(),
             capture: None,
             printing: None,
+            update: Default::default(),
             icon: Arc::new(app_icon()),
             toasts: Vec::new(),
             clipboard: None,
             indexing: 0,
+            reading: (0, true),
             now: 0.0,
             graphics: "processeur".into(),
             redraws: None,
@@ -240,6 +253,9 @@ impl App {
             app.go_to(root.path.clone());
         }
         app.engine.sync(app.settings.root_paths());
+        if app.settings.look_for_updates && cfg!(not(debug_assertions)) {
+            app.look_for_update();
+        }
         Ok(app)
     }
 
@@ -394,6 +410,7 @@ impl App {
         let pages = viewer.map_or(0, Viewer::page_count);
         match command {
             Import | NewFolder => self.desktop.folder.is_some() && self.viewer.is_none(),
+            Update => self.update.idle(),
             AddRoot | Refresh | ToggleTheme | Enlarge | About | Quit | ManageFolders => true,
             ToggleFolders | ScanSettings | ShowPages | Options => self.viewer.is_none(),
             ScanNow => self.viewer.is_none() && self.desktop.folder.is_some() && self.capture.is_none(),
@@ -422,16 +439,22 @@ impl App {
             Stack => targets.len() > 1 && kinds.iter().all(|k| k.viewable()),
             Unstack => settled && one_pdf,
             ToPdf => !kinds.is_empty() && kinds.iter().all(|&k| k == Kind::Image),
-            RotateLeft | RotateRight | Rotate180 => (settled && editable) || (self.viewer.is_none() && one_pdf),
+            RotateLeft | RotateRight | Rotate180 => settled && one && kinds[0].viewable() && (viewer.is_some() || self.viewer.is_none()),
             Back | Close => self.viewer.is_some(),
             PreviousPage | NextPage | ZoomIn | ZoomOut | FitWidth | FitHeight | FitPage | ActualSize | GoToPage
             | FirstPage | LastPage | PageNumber => viewer.is_some(),
             MovePageUp | MovePageDown | DeletePages => settled && editable && pages > 1,
             InsertPages | ExtractPages => settled && editable,
-            CopyText => editable,
+            CopyText | ToolText => viewer.is_some(),
             ToolHand => viewer.is_some(),
-            ToolText | ToolHighlight | ToolPencil | ToolLine | ToolArrow | ToolRectangle | ToolTextBox
+            ToolHighlight | ToolPencil | ToolLine | ToolArrow | ToolRectangle | ToolTextBox
             | ToolNote | ToolStamp => editable,
+            Retouch | Enhance | Straighten | CleanEdges | FillHoles | Despeckle | TrimMargins | Sharpen | Grayscale
+            | BlackWhite | InvertColors | Resize => {
+                settled && !targets.is_empty() && kinds.iter().all(|k| k.viewable())
+            }
+            ToolCrop | ToolErase | ToolKeep | Adjust => settled && viewer.is_some(),
+            Colors => viewer.is_some(),
             DeleteAnnotation => viewer.is_some_and(|v| v.selected_annotation.is_some()),
         }
     }
@@ -653,11 +676,16 @@ impl App {
                 Ok(Done { select, message: Some("PDF créé à côté de l'image.".into()), ..Default::default() })
             }),
             RotateLeft | RotateRight | Rotate180 => {
-                let degrees = match command {
+                let degrees: i64 = match command {
                     RotateLeft => -90,
                     RotateRight => 90,
                     _ => 180,
                 };
+                if Kind::of(&targets[0]) == Kind::Image {
+                    let turns = (degrees.rem_euclid(360) / 90) as u8;
+                    self.retouch(targets, None, "Tourner", vec![Op::Quarter(turns)]);
+                    return;
+                }
                 let chosen = self.viewer.as_ref().map(Viewer::chosen_pages);
                 self.edit_pages(targets[0].clone(), "Tourner", move |path| {
                     let pages = match chosen {
@@ -720,6 +748,26 @@ impl App {
                 });
             }
             DeleteAnnotation => self.delete_annotation(),
+            Enhance | Straighten | CleanEdges | FillHoles | Despeckle | TrimMargins | Sharpen | Grayscale | BlackWhite
+            | InvertColors => {
+                let op = match command {
+                    Enhance => Op::Enhance,
+                    Straighten => Op::Straighten,
+                    CleanEdges => Op::CleanEdges,
+                    FillHoles => Op::FillHoles,
+                    Despeckle => Op::Despeckle,
+                    TrimMargins => Op::TrimMargins,
+                    Sharpen => Op::Sharpen,
+                    Grayscale => Op::Gray,
+                    BlackWhite => Op::BlackAndWhite,
+                    _ => Op::Invert,
+                };
+                let chosen = self.viewer.as_ref().map(Viewer::chosen_pages);
+                self.retouch(targets, chosen, command.spec().label, vec![op]);
+            }
+            Resize => self.dialog = Some(Dialog::Resize { paths: targets, percent: 50.0 }),
+            Adjust => self.open_adjust(),
+            Update => self.update_now(),
             _ => {
                 if let Some(viewer) = &mut self.viewer {
                     match command {
@@ -751,6 +799,47 @@ impl App {
         viewer.selected = (0..count).filter(|&i| moved.contains(&order[i])).collect();
         let path = viewer.path.clone();
         self.edit_pages(path, "Déplacer des pages", move |path| pages::reorder(path, &order));
+    }
+
+    /// Retouche les pages choisies d'un document, ou toutes celles de plusieurs.
+    pub fn retouch(&mut self, paths: Vec<PathBuf>, pages: Option<Vec<usize>>, label: &'static str, ops: Vec<Op>) {
+        let engine = self.engine.clone();
+        self.run(label, paths.clone(), move |history| {
+            let mut refused = None;
+            let mut done = Vec::new();
+            for path in &paths {
+                let made = if Kind::of(path) == Kind::Image {
+                    pages::retouch_image(path, &ops)
+                } else {
+                    let stamp = Stamp::of(path)?;
+                    pages::retouch(path, pages.as_deref(), &ops, |page, width| engine.render_bare(path, stamp, page, width))
+                };
+                // Le rendu a rouvert le document : Windows refuserait de le remplacer.
+                engine.release(path);
+                match made {
+                    Ok(bytes) => done.push((path.as_path(), bytes)),
+                    Err(e) => refused = Some(e),
+                }
+            }
+            if let Some(e) = refused {
+                if done.is_empty() {
+                    return Err(e);
+                }
+                history.replace_all(label, &done)?;
+                let message = format!("{} documents retouchés sur {}. Les autres ne sont pas des scans.", done.len(), paths.len());
+                return Ok(Done { select: paths, message: Some(message), ..Default::default() });
+            }
+            history.replace_all(label, &done)?;
+            Ok(Done { select: paths, ..Default::default() })
+        });
+    }
+
+    fn open_adjust(&mut self) {
+        let Some(viewer) = &self.viewer else { return };
+        let (path, stamp, pages) = (viewer.path.clone(), viewer.stamp, viewer.chosen_pages());
+        let (engine, page) = (self.engine.clone(), viewer.current);
+        self.dialog = Some(Dialog::Adjust(Box::new(Adjusting::new(path.clone(), pages))));
+        self.pick(move || Some(Picked::Sample(engine.render_bare(&path, stamp, page, 460).ok()?)));
     }
 
     fn edit_pages(
@@ -964,6 +1053,7 @@ impl App {
                     self.thumbs.put(ctx, key, image, pages);
                 }
                 Event::Indexing { left } => self.indexing = left,
+                Event::Reading { left, ready } => self.reading = (left, ready),
                 Event::Search { query, hits } => {
                     if self.search.sent.as_ref().is_some_and(|q| q.text == query) {
                         match hits {
@@ -978,7 +1068,11 @@ impl App {
                 Event::Text { text } => {
                     let text = text.trim().to_owned();
                     if text.is_empty() {
-                        self.toast("Aucun texte ici. Cette page est peut-être une image numérisée.", true);
+                        self.toast(match self.reading {
+                            (_, false) => "Pour lire les pages numérisées, ajoutez la reconnaissance de texte de votre langue dans les paramètres de Windows.",
+                            (1.., _) => "Aucun texte ici pour l'instant. Des pages numérisées sont encore en cours de lecture.",
+                            _ => "Aucun texte trouvé ici.",
+                        }, true);
                     } else {
                         self.toast(format!("Texte copié ({} caractères).", text.chars().count()), false);
                         ctx.copy_text(text);
@@ -1038,6 +1132,12 @@ impl App {
                     match picked {
                         Picked::Import(folder, files) | Picked::CopyTo(files, folder) => self.import(files, folder),
                         Picked::MoveTo(files, folder) => self.move_items(files, folder),
+                        Picked::Sample(image) => {
+                            let window = self.windows.iter_mut().find(|w| w.id == window);
+                            if let Some(Dialog::Adjust(adjusting)) = window.and_then(|w| w.dialog.as_mut()) {
+                                adjusting.sample = Some(image);
+                            }
+                        }
                         Picked::Root(path) => self.add_root(path),
                         Picked::Insert(path, at, file) => {
                             self.edit_pages(path, "Insérer des pages", move |path| pages::insert_file(path, &file, at));
@@ -1046,6 +1146,7 @@ impl App {
                 }
                 Message::PaperPort(folders) => self.add_paperport_folders(folders),
                 Message::Device(news) => self.device_news(news),
+                Message::Update(news) => self.update_news(news),
             }
             self.active = ViewportId::ROOT;
         }
@@ -1228,6 +1329,22 @@ impl App {
         }
     }
 
+    /// Nouvelle version trouvée au lancement : proposée, jamais imposée.
+    fn update_bar(&mut self, ui: &mut Ui) {
+        let Some(text) = self.update.message() else { return };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(text).size(16.0));
+            if self.update.offered() {
+                if ui.button(RichText::new("Mettre à jour").size(16.0).strong()).clicked() {
+                    self.update_now();
+                }
+                if ui.button(RichText::new("Plus tard").size(16.0)).clicked() {
+                    self.update = Default::default();
+                }
+            }
+        });
+    }
+
     fn search_field(&mut self, ui: &mut Ui) {
         let width = (ui.available_width() - 210.0).clamp(120.0, 320.0);
         // Toujours présent : s'il apparaissait, le champ changerait de place et perdrait la saisie.
@@ -1371,6 +1488,9 @@ impl App {
                     ui.label(RichText::new(format!("{busy} en cours…")).strong());
                 } else if self.indexing > 0 {
                     ui.label(RichText::new(format!("Indexation : {} à lire", self.indexing)).color(muted));
+                } else if let (left @ 1.., true) = self.reading {
+                    let text = if left > 1 { format!("Lecture des scans : {left} pages") } else { "Lecture d'un scan".into() };
+                    ui.label(RichText::new(text).color(muted));
                 }
             });
         });
@@ -1517,6 +1637,10 @@ impl App {
         let bar = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(10, 6));
         Panel::top("entete").frame(bar).show(ui, |ui| self.header(ui));
         Panel::top("ruban").frame(bar).show(ui, |ui| self.ribbon(ui));
+        if self.viewer.is_none() && self.update.message().is_some() {
+            let offer = Frame::new().fill(p.accent.gamma_multiply(0.2)).inner_margin(Margin::symmetric(12, 8));
+            Panel::top("version").frame(offer).show(ui, |ui| self.update_bar(ui));
+        }
         let low = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(12, 4));
         Panel::bottom("etat").frame(low).show(ui, |ui| self.status(ui));
         content(self, ui);

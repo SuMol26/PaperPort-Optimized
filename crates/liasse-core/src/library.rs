@@ -506,6 +506,19 @@ impl History {
         self.change(label, Change { replace: Some((path, bytes)), ..Default::default() }).map(drop)
     }
 
+    /// Remplace le contenu de plusieurs fichiers, en une seule opération à annuler.
+    pub fn replace_all(&mut self, label: &str, files: &[(&Path, Vec<u8>)]) -> Result<()> {
+        let mut steps = Vec::new();
+        let result = files.iter().try_for_each(|(path, bytes)| {
+            let undo = self.backup(path)?;
+            write_atomic(path, bytes)?;
+            steps.push(undo);
+            Ok(())
+        });
+        self.push(label, steps);
+        result
+    }
+
     /// Écrit tout d'abord, puis met à la corbeille ce qui a été remplacé : si une écriture
     /// échoue, rien n'a été supprimé. Renvoie les fichiers créés.
     pub fn change(&mut self, label: &str, change: Change) -> Result<Vec<PathBuf>> {

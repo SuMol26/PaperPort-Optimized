@@ -91,6 +91,8 @@ pub struct Settings {
     pub scan_dialog: bool,
     /// Demander le nom et d'autres pages après chaque numérisation.
     pub scan_assistant: bool,
+    /// Chercher une nouvelle version à chaque lancement.
+    pub look_for_updates: bool,
     /// Agrandissement de toute l'interface.
     pub interface_scale: f32,
     /// Barre d'accès rapide.
@@ -120,6 +122,7 @@ impl Default for Settings {
             scan: ScanSettings::default(),
             scan_dialog: false,
             scan_assistant: true,
+            look_for_updates: true,
             interface_scale: 1.0,
             quick: QUICK.to_vec(),
             annotation_color: [0xFF, 0xD5, 0x3D],
