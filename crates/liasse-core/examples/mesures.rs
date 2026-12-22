@@ -186,13 +186,13 @@ fn main() -> anyhow::Result<()> {
             .enumerate()
             .map(|(i, bytes)| NewFile { folder: &desk, stem: format!("Pile {}", i + 1), bytes })
             .collect();
-        history.change("Séparer", Change { replace: None, create, discard: std::slice::from_ref(&pile) })
+        history.change("Séparer", Change { create, discard: std::slice::from_ref(&pile), ..Default::default() })
     })?;
     timed("Recomposer ces 3 pages", || {
         let bytes = pages::stack(&parts)?;
         history.change(
             "Empiler",
-            Change { replace: Some((&parts[0], &bytes)), create: vec![], discard: &parts[1..] },
+            Change { replace: Some((&parts[0], &bytes)), discard: &parts[1..], ..Default::default() },
         )
     })?;
 

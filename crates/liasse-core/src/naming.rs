@@ -260,6 +260,61 @@ impl Found {
     }
 }
 
+/// Mots d'un nom qui ne disent rien de son sujet.
+const EMPTY: [&str; 32] = [
+    "de", "du", "des", "la", "le", "les", "et", "ou", "un", "une", "en", "pour", "par", "sur", "avec", "au", "aux",
+    "mon", "ma", "mes", "ce", "cette", "ne", "numero", "no", "scan", "numerisation", "document", "doc", "page", "pages",
+    "copie",
+];
+
+/// Mots qui comptent dans un nom, tels qu'ils sont écrits : ni date, ni numéro, ni article.
+fn subjects(name: &str) -> Vec<&str> {
+    let all = name.split(|c: char| !c.is_alphanumeric());
+    all.filter(|word| {
+        let plain = fold(word);
+        let letters = plain.chars().filter(|c| c.is_alphabetic()).count();
+        letters >= 2
+            && plain.starts_with(char::is_alphabetic)
+            && !EMPTY.contains(&plain.as_str())
+            && !MONTHS.iter().any(|month| fold(month) == plain)
+    })
+    .collect()
+}
+
+/// Même mot, au pluriel près.
+fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (fold(a), fold(b));
+    a.trim_end_matches('s') == b.trim_end_matches('s')
+}
+
+/// Dossier où ranger un document d'après le nom qu'on lui donne. `None` : il reste dans `current`.
+///
+/// Un dossier existant dont tous les mots sont dans le nom passe d'abord. Sinon, c'est un
+/// nouveau dossier, au premier mot partagé avec les documents voisins, ou au premier mot du nom.
+pub fn filing(name: &str, current: &Path, folders: &[PathBuf], neighbours: &[String]) -> Option<PathBuf> {
+    let words = subjects(name);
+    let place = |other: &str| words.iter().position(|word| same(word, other));
+    // Rang du premier mot commun, si le dossier ne parle de rien d'autre.
+    let fits = |folder: &Path| {
+        let folder = library::name_of(folder);
+        let wanted = subjects(&folder);
+        let first = wanted.iter().map(|word| place(word)).collect::<Option<Vec<_>>>()?.into_iter().min()?;
+        Some((std::cmp::Reverse(wanted.len()), first))
+    };
+    if fits(current).is_some() {
+        return None;
+    }
+    if let Some((_, folder)) = folders.iter().filter_map(|f| Some((fits(f)?, f))).min() {
+        return Some(folder.clone());
+    }
+    let shared = |word: &&&str| neighbours.iter().any(|other| subjects(other).iter().any(|w| same(w, word)));
+    let word = words.iter().find(shared).or(words.first())?;
+    let mut letters = word.chars();
+    let title: String = letters.next()?.to_uppercase().chain(letters).collect();
+    library::check_name(&title).ok()?;
+    Some(current.join(title))
+}
+
 /// Les dossiers affichés et leurs sous-dossiers, sur trois niveaux.
 pub fn folders(roots: &[PathBuf]) -> Vec<PathBuf> {
     fn add(folder: &Path, depth: usize, all: &mut Vec<PathBuf>) {
@@ -308,6 +363,26 @@ mod tests {
         // Ni un téléphone, ni une date à venir, pour la date du document.
         assert_eq!(name("Contrat\nTél. 01 12 05 26 30\nFin le 01/01/2030").as_deref(), Some("Contrat"));
         assert_eq!(due("Merci de votre visite le 12/03/2026"), None);
+    }
+
+    #[test]
+    fn a_scan_is_filed_by_its_name() {
+        let folders = ["/d/Rapports", "/d/Impôts 2026", "/d/Factures EDF", "/d/Factures"].map(PathBuf::from);
+        let near = ["adanev 12 25", "accord financement 03 07"].map(String::from);
+        let place = |name: &str| filing(name, Path::new("/d"), &folders, &near).map(|p| library::name_of(&p));
+        assert_eq!(place("rapport de mars").as_deref(), Some("Rapports"));
+        assert_eq!(place("Mon rapport annuel").as_deref(), Some("Rapports"));
+        assert_eq!(place("impots").as_deref(), Some("Impôts 2026"));
+        // Le dossier le plus précis.
+        assert_eq!(place("facture EDF, mars 2026").as_deref(), Some("Factures EDF"));
+        assert_eq!(place("facture Orange").as_deref(), Some("Factures"));
+        // Aucun dossier : un mot déjà porté par un voisin, sinon le premier.
+        assert_eq!(place("feuille adanev 01 26").as_deref(), Some("Adanev"));
+        assert_eq!(place("garantie du four").as_deref(), Some("Garantie"));
+        assert_eq!(place("Numérisation 2026-12-22"), None);
+        assert_eq!(place("con"), None);
+        // Déjà au bon endroit.
+        assert_eq!(filing("adanev 02 26", Path::new("/d/Adanev"), &folders, &near), None);
     }
 
     #[test]

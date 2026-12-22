@@ -148,7 +148,7 @@ pour les options absentes de l'édition SE.
 | Cinq profils fournis et leurs réglages | ✅ |  |
 | Créer et supprimer des profils | ✅ |  |
 | Mode, résolution, taille, orientation, filtre, luminosité, contraste | 🟡 | Pas les filtres de couleur |
-| Nom automatique : préfixe, suffixe, séparateur, aperçu | ✅ | Préfixe, date, heure, aperçu ; ou nom proposé d'après le texte |
+| Nom automatique : préfixe, suffixe, séparateur, aperçu | ✅ | Préfixe, date, heure, aperçu ; ou nom proposé d'après le texte. Le document se range dans un dossier d'après son nom |
 | Une page par fichier, page blanche comme séparateur, pages blanches retirées | ✅ |  |
 | Sortie vers image, PDF, Word, Excel ou texte | ✅ | PDF directement ; les autres formats par « Enregistrer sous » ou « Envoyer vers » |
 | Boutons physiques du scanner, appareils photo | 🟡 | Bouton relié par Windows, pas encore essayé sur un vrai scanner ; pas les appareils photo |

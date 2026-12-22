@@ -692,6 +692,10 @@ impl History {
                 write_atomic(path, bytes)?;
                 steps.push(undo);
             }
+            if let Some(folder) = change.new_folder.filter(|f| !f.exists()) {
+                fs::create_dir(folder).with_context(|| format!("création de {}", folder.display()))?;
+                steps.push(Undo::RemoveFolder(folder.to_path_buf()));
+            }
             for file in change.create {
                 let target = free_path(file.folder, &file.stem, "pdf");
                 write_atomic(&target, &file.bytes)?;
@@ -714,6 +718,8 @@ pub struct NewFile<'a> {
 
 #[derive(Default)]
 pub struct Change<'a> {
+    /// Dossier à créer d'abord, s'il manque.
+    pub new_folder: Option<&'a Path>,
     pub replace: Option<(&'a Path, &'a [u8])>,
     pub create: Vec<NewFile<'a>>,
     pub discard: &'a [PathBuf],
@@ -798,7 +804,7 @@ mod tests {
         let missing = dir.path().join("absent");
         let create = vec![NewFile { folder: &missing, stem: "b".into(), bytes: vec![1] }];
         let discard = std::slice::from_ref(&file);
-        assert!(h.change("Séparer", Change { replace: None, create, discard }).is_err());
+        assert!(h.change("Séparer", Change { create, discard, ..Default::default() }).is_err());
         assert!(file.exists());
     }
 

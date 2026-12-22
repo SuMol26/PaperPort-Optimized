@@ -525,16 +525,40 @@ fn scanned_pages_become_one_document_in_the_current_folder() {
 fn a_scan_takes_the_name_and_folder_found_in_its_text() {
     use crate::devices::News;
     let mut s = Session::start();
-    let folder = s.docs.join("Factures");
+    let folder = s.docs.join("Maison");
     std::fs::create_dir(&folder).unwrap();
     let page = |shade| pages::scanned_page(image::GrayImage::from_pixel(83, 117, image::Luma([shade])).into(), 10).unwrap();
     s.app_mut().receive_page(page(0));
     s.app_mut().device_news(News::Named { name: "Facture EDF, mars 2026".into(), folder: Some(folder.clone()) });
     s.ui.run_steps(3);
-    s.click("Ranger plutôt dans « Factures »");
+    s.click("Ranger plutôt dans « Maison »");
     s.click("Terminé : enregistrer");
     s.idle();
     assert!(folder.join("Facture EDF, mars 2026.pdf").exists());
+}
+
+#[test]
+fn a_scan_goes_to_the_folder_of_its_name_and_undo_removes_it() {
+    let mut s = Session::start();
+    let page = || pages::scanned_page(image::GrayImage::from_pixel(83, 117, image::Luma([0])).into(), 10).unwrap();
+    for (name, by_name) in [("adanev 12 25", true), ("adanev 01 26", true), ("adanev 02 26", false)] {
+        s.app_mut().receive_page(page());
+        s.app_mut().name_capture(name);
+        s.ui.run_steps(3);
+        if !by_name {
+            s.click("Ranger dans « Adanev » d'après le nom");
+        }
+        s.click("Terminé : enregistrer");
+        s.idle();
+        let folder = if by_name { s.docs.join("Adanev") } else { s.docs.clone() };
+        assert!(folder.join(format!("{name}.pdf")).exists(), "{name}");
+    }
+    for _ in 0..3 {
+        let ctx = s.ui.ctx.clone();
+        s.app_mut().execute(&ctx, crate::command::Command::Undo);
+        s.idle();
+    }
+    assert!(!s.docs.join("Adanev").exists());
 }
 
 #[test]
