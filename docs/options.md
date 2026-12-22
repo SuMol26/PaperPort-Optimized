@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **71 faites, 20 en partie, 42 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **75 faites, 21 en partie, 37 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -117,12 +117,12 @@ pour les options absentes de l'édition SE.
 | Note, texte, surlignage, main levée, trait, flèche simple, cadre | ✅ |  |
 | Couleur et épaisseur au choix | ✅ |  |
 | Sélectionner, déplacer, effacer | ✅ |  |
-| Tampons | 🟡 | Texte libre ; pas d'image, de tampon dynamique ni de bibliothèque |
-| Flèche double, extrémités, pointillés, opacité | ⬜ |  |
-| Police, style et alignement du texte | ⬜ |  |
-| Redimensionner, modifier le texte ou la couleur après coup | ⬜ |  |
-| Tout sélectionner, copier, coller une annotation | ⬜ |  |
-| Masquer ou afficher les annotations, réduire les notes | ⬜ |  |
+| Tampons | ✅ | Texte, date du jour ou image ; les vôtres restent dans la liste |
+| Flèche double, extrémités, pointillés, opacité | ✅ |  |
+| Police, style et alignement du texte | ✅ |  |
+| Redimensionner, modifier le texte ou la couleur après coup | ✅ | Poignées aux coins, double-clic pour modifier |
+| Tout sélectionner, copier, coller une annotation | 🟡 | Copier et coller, une annotation à la fois |
+| Masquer ou afficher les annotations, réduire les notes | 🟡 | Tout masquer ; pas de réduction note par note |
 | Volet des commentaires : réponses, états, tri | ⬜ |  |
 | Annoter une image sans la convertir | ⬜ |  |
 

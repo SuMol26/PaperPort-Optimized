@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use liasse_core::annot::Style;
 use liasse_core::library;
 use liasse_core::pages::Info;
 use liasse_devices::ScanSettings;
@@ -191,6 +192,11 @@ pub struct Settings {
     pub line_width: f32,
     pub text_size: f32,
     pub stamp: String,
+    pub stamp_date: bool,
+    /// Image du tampon choisi. Sans elle, c'est son texte.
+    pub stamp_picture: Option<PathBuf>,
+    pub stamp_pictures: Vec<PathBuf>,
+    pub annotation_style: Style,
 }
 
 /// Accès rapide de PaperPort, dans le même ordre.
@@ -227,6 +233,10 @@ impl Default for Settings {
             line_width: 2.0,
             text_size: 12.0,
             stamp: "PAYÉ".into(),
+            stamp_date: false,
+            stamp_picture: None,
+            stamp_pictures: Vec::new(),
+            annotation_style: Style::default(),
         }
     }
 }

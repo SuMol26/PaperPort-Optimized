@@ -40,6 +40,8 @@ pub struct PageKey {
     pub page: usize,
     /// Largeur de rendu, en pixels.
     pub width: u32,
+    /// Avec ses annotations.
+    pub notes: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -936,7 +938,7 @@ impl PdfWorker {
 
     fn page(&mut self, key: &PageKey) -> Result<(RgbaImage, PageData)> {
         let page = self.document(&key.path, key.stamp)?.pages().get(key.page as PdfPageIndex)?;
-        let image = render(&page, PdfRenderConfig::new().set_target_width(key.width as Pixels))?;
+        let image = render(&page, PdfRenderConfig::new().set_target_width(key.width as Pixels).render_annotations(key.notes))?;
         let annotations = page
             .annotations()
             .iter()

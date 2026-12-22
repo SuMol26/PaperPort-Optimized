@@ -22,7 +22,7 @@ recherche) avec un code et une identité visuelle originaux.
 - **Mise à jour** : cherchée à chaque lancement (réglable), installée d'un clic depuis l'onglet Aide.
 - **Visionneuse** : une fenêtre par document, que sa croix ferme seule ; zoom, volet des pages, recherche surlignée, PDF protégés en lecture.
 - **Pages** : empiler, séparer, déplacer, tourner, insérer, extraire, supprimer.
-- **Annotations** PDF standard : surligneur, crayon, trait, flèche, cadre, texte, note, tampon.
+- **Annotations** PDF standard : surligneur, crayon, trait, flèche, cadre, texte, note, tampon (texte, date ou image). On les déplace, redimensionne, modifie et copie après coup.
 - **Recherche** dans le contenu de toute la bibliothèque, sans tenir compte des accents.
 - **Annuler** (Ctrl+Z) et **Rétablir** (Ctrl+Y) pour les opérations sur les fichiers.
 - **Dossiers** : copier, déplacer ou supprimer en entier, notes données aux nouveaux documents.

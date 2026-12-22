@@ -6,13 +6,14 @@ use std::sync::OnceLock;
 use egui::{Id, Key, Modal, RichText, TextureHandle};
 use egui_phosphor::regular as ph;
 use image::RgbImage;
+use liasse_core::annot::{Annotation, Edit, Shape};
 use liasse_core::compose::{A4, Corner, Numbering};
 use liasse_core::export::{Export, Format, Ink};
 use liasse_core::library;
 use liasse_core::pages::Info;
 use liasse_core::retouch::{self, Adjust, Op};
 
-use crate::app::{App, SCALES};
+use crate::app::{App, SCALES, text_style};
 use crate::command::Command;
 use crate::settings::{Profile, ThemeChoice};
 use crate::theme;
@@ -33,6 +34,7 @@ pub enum Dialog {
     SaveAs { paths: Vec<PathBuf>, export: Export },
     /// Texte d'une note ou d'un cadre, avant de le poser.
     AnnotationText { target: TextTarget, text: String },
+    EditAnnotation { page: usize, index: usize, annotation: Annotation },
     About,
     /// Gestionnaire de dossiers.
     Folders,
@@ -295,6 +297,11 @@ impl App {
                 settings.profiles.push(profile);
             }
             Dialog::SaveAs { paths, export } => self.choose_place(paths, export),
+            Dialog::EditAnnotation { page, index, annotation } => {
+                if let Some(viewer) = &mut self.viewer {
+                    viewer.edits.push((page, Edit::Change { index, annotation }));
+                }
+            }
             Dialog::AnnotationText { target, text } => self.add_text_annotation(target, text),
             Dialog::Resize { paths, percent } => {
                 let pages = self.viewer.as_ref().map(|v| v.chosen_pages());
@@ -400,6 +407,49 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
                 ui.label("Chaque page deviendra une image : son texte ne pourra plus être copié.");
             }
             buttons(ui, "Choisir l'emplacement…", true)
+        }
+        Dialog::EditAnnotation { annotation, .. } => {
+            ui.heading("Modifier l'annotation");
+            if let Some(text) = annotation.text_mut() {
+                let edit = ui.add(egui::TextEdit::multiline(text).desired_rows(3).desired_width(f32::INFINITY));
+                edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Texte de l'annotation"));
+            }
+            let Annotation { shape, color, style } = annotation;
+            let picture = matches!(shape, Shape::Picture { .. });
+            ui.horizontal(|ui| {
+                if !picture {
+                    let mut shown = color.map(|c| (c * 255.0).round() as u8);
+                    ui.label("Couleur");
+                    if ui.color_edit_button_srgb(&mut shown).changed() {
+                        *color = shown.map(|c| c as f32 / 255.0);
+                    }
+                }
+                match shape {
+                    Shape::Rectangle { width, .. } | Shape::Ink { width, .. } | Shape::Line { width, .. } => {
+                        ui.label("Épaisseur");
+                        ui.add(egui::DragValue::new(width).range(0.5..=20.0).speed(0.1).suffix(" pt"));
+                        ui.checkbox(&mut style.dashed, "Pointillés");
+                    }
+                    Shape::TextBox { size, .. } => {
+                        ui.label("Taille");
+                        ui.add(egui::DragValue::new(size).range(5.0..=72.0).speed(0.25).suffix(" pt"));
+                    }
+                    _ => {}
+                }
+            });
+            match shape {
+                Shape::TextBox { .. } => drop(ui.horizontal_wrapped(|ui| text_style(ui, style))),
+                Shape::Line { arrow, .. } => {
+                    ui.checkbox(arrow, "Pointe de flèche");
+                    ui.add_enabled(*arrow, egui::Checkbox::new(&mut style.double, "Deux pointes"));
+                }
+                _ => {}
+            }
+            let mut opacity = style.opacity * 100.0;
+            slider(ui, "Opacité", egui::Slider::new(&mut opacity, 10.0..=100.0).suffix(" %").fixed_decimals(0));
+            style.opacity = opacity / 100.0;
+            let empty = annotation.text_mut().is_some_and(|t| t.trim().is_empty());
+            buttons(ui, "Enregistrer", !empty)
         }
         Dialog::AnnotationText { target, text } => {
             ui.heading(match target {

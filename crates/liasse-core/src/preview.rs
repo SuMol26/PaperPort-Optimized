@@ -14,7 +14,7 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
 
-use crate::annot::{cp1252, font, text_width, wrap};
+use crate::annot::{Style, cp1252, font, text_width, wrap};
 use crate::pages;
 
 type Archive = ZipArchive<BufReader<File>>;
@@ -300,7 +300,7 @@ fn lay_out(archive: &mut Archive, blocks: &[Block], paper: [f32; 2]) -> Result<V
         match block {
             Block::Text { text, size, bold, centered } => {
                 let line = size * 1.3;
-                for text in wrap(text, *size, width) {
+                for text in wrap(text, *size, width, &Style::default()) {
                     sheet.y -= line;
                     let free = (width - text_width(&text, *size, *bold)).max(0.0);
                     let x = MARGIN + if *centered { free / 2.0 } else { 0.0 };
@@ -314,7 +314,7 @@ fn lay_out(archive: &mut Archive, blocks: &[Block], paper: [f32; 2]) -> Result<V
             Block::Row(cells) => {
                 const SIZE: f32 = 10.0;
                 let column = width / cells.len().max(1) as f32;
-                let cells: Vec<_> = cells.iter().map(|c| wrap(c, SIZE, column - 8.0)).collect();
+                let cells: Vec<_> = cells.iter().map(|c| wrap(c, SIZE, column - 8.0, &Style::default())).collect();
                 let lines = cells.iter().map(Vec::len).max().unwrap_or(1).clamp(1, 12);
                 let height = lines as f32 * SIZE * 1.3 + 6.0;
                 let top = sheet.y;
@@ -394,7 +394,7 @@ fn workbook(archive: &mut Archive) -> Result<Vec<u8>> {
             }
             let width = width.min(PORTRAIT[0] - margin - x);
             sheet.frame(x, sheet.y, width, HEIGHT);
-            let line = wrap(text, SIZE, width - 6.0).into_iter().next().unwrap_or_default();
+            let line = wrap(text, SIZE, width - 6.0, &Style::default()).into_iter().next().unwrap_or_default();
             // Les nombres s'alignent à droite, comme dans Excel.
             let number = text.parse::<f64>().is_ok();
             let shift = if number { width - 7.0 - text_width(&line, SIZE, false) } else { 0.0 };

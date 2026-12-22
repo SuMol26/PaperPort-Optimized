@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use liasse_core::annot::{self, Annotation, Edit, Shape};
+use liasse_core::annot::{self, Align, Annotation, Edit, Map, Shape, Style};
 use liasse_core::engine::{Engine, Event, OpenError, PageKey, SearchQuery, ThumbKey};
 use liasse_core::geom::Rect;
 use liasse_core::index::Matching;
@@ -162,7 +162,7 @@ fn wait<T>(engine: &Engine, mut pick: impl FnMut(Event) -> Option<T>) -> T {
 
 fn render(path: &Path, page: usize, width: u32) -> (image::RgbaImage, liasse_core::engine::PageData) {
     let (_dir, engine) = engine();
-    let key = PageKey { path: path.into(), stamp: Stamp::of(path).unwrap(), page, width };
+    let key = PageKey { path: path.into(), stamp: Stamp::of(path).unwrap(), page, width, notes: true };
     engine.want(vec![], vec![key]);
     wait(&engine, |e| match e {
         Event::Page { image, data, .. } => Some((image.unwrap(), data.unwrap())),
@@ -180,6 +180,7 @@ fn annotations_show_where_they_were_drawn_on_rotated_pages() {
         let edit = Edit::Add(Annotation {
             shape: Shape::Highlight(data.geom.rect_to_pdf(area)),
             color: [1.0, 1.0, 0.0],
+            style: Style::default(),
         });
         std::fs::write(&a, annot::apply(&a, &[(0, edit.clone())]).unwrap()).unwrap();
         let (image, data) = render(&a, 0, 400);
@@ -210,7 +211,7 @@ fn every_annotation_can_be_added_moved_and_deleted() {
     let count = shapes.len();
     let (blank, _) = render(&a, 1, 400);
     for shape in shapes {
-        let edit = Edit::Add(Annotation { shape, color: [0.8, 0.1, 0.1] });
+        let edit = Edit::Add(Annotation { shape, color: [0.8, 0.1, 0.1], style: Style::default() });
         std::fs::write(&a, annot::apply(&a, &[(1, edit.clone())]).unwrap()).unwrap();
         let (now, _) = render(&a, 1, 400);
         assert_ne!(now, blank, "{edit:?} ne se voit pas");
@@ -219,7 +220,7 @@ fn every_annotation_can_be_added_moved_and_deleted() {
     assert_eq!(before.annotations.len(), count);
     assert_eq!(before.annotations[4].contents, "Payé (été) \\ 20 €");
     for index in 0..count {
-        let edit = Edit::Move { index, by: [10.0, -5.0] };
+        let edit = Edit::Map { index, map: Map::shift([10.0, -5.0]) };
         std::fs::write(&a, annot::apply(&a, &[(1, edit.clone())]).unwrap()).unwrap();
     }
     let (_, after) = render(&a, 1, 100);
@@ -230,6 +231,42 @@ fn every_annotation_can_be_added_moved_and_deleted() {
         std::fs::write(&a, annot::apply(&a, &[(1, Edit::Delete(0))]).unwrap()).unwrap();
     }
     assert_eq!(render(&a, 1, 400).0, blank);
+}
+
+#[test]
+fn an_annotation_is_read_again_changed_and_resized() {
+    let (dir, a, _) = setup();
+    let rect = Rect { x0: 30.0, y0: 100.0, x1: 130.0, y1: 150.0 };
+    let save = |edit: Edit| std::fs::write(&a, annot::apply(&a, &[(1, edit)]).unwrap()).unwrap();
+    let style = Style { opacity: 0.5, bold: true, align: Align::Right, bare: true, ..Style::default() };
+    let shape = Shape::TextBox { rect, text: "à payer".into(), size: 14.0 };
+    let mut note = Annotation { shape, color: [0.0, 0.0, 1.0], style };
+    save(Edit::Add(note.clone()));
+    assert_eq!(annot::read(&a, 1, 0).unwrap(), note);
+    *note.text_mut().unwrap() = "payé".into();
+    save(Edit::Change { index: 0, annotation: note.clone() });
+    let larger = Rect { x1: 180.0, y0: 80.0, ..rect };
+    save(Edit::Map { index: 0, map: Map::between(rect, larger) });
+    note.shape = Shape::TextBox { rect: larger, text: "payé".into(), size: 14.0 };
+    let Shape::TextBox { rect: now, text, size } = annot::read(&a, 1, 0).unwrap().shape else { panic!() };
+    assert_eq!((text.as_str(), size), ("payé", 14.0));
+    assert!((now.x1 - 180.0).abs() < 0.1 && (now.y0 - 80.0).abs() < 0.1);
+
+    // Une image posée comme tampon, étirée sans être relue.
+    let file = dir.path().join("signature.png");
+    image::RgbaImage::from_fn(40, 20, |x, _| image::Rgba([200, 0, 0, if x < 20 { 255 } else { 0 }])).save(&file).unwrap();
+    let picture = Shape::Picture { rect: Rect { x0: 20.0, y0: 200.0, x1: 60.0, y1: 220.0 }, file: file.clone() };
+    save(Edit::Add(Annotation { shape: picture, color: [0.0; 3], style: Style::default() }));
+    std::fs::remove_file(file).unwrap();
+    save(Edit::Map { index: 1, map: Map { scale: [2.0, 2.0], shift: [0.0, -200.0] } });
+    let (image, data) = render(&a, 1, 400);
+    let r = data.geom.rect_to_view(data.annotations[1].rect);
+    let at = |x: f32| {
+        let y = (r.y0 + r.y1) / 2.0;
+        image.get_pixel((x * image.width() as f32) as u32, (y * image.height() as f32) as u32).0
+    };
+    assert_eq!(at(r.x0 + (r.x1 - r.x0) * 0.25), [200, 0, 0, 255]);
+    assert_eq!(at(r.x0 + (r.x1 - r.x0) * 0.75), [255, 255, 255, 255]);
 }
 
 #[test]
@@ -478,7 +515,7 @@ fn retouching_a_scan_keeps_its_size_turn_and_annotations() {
         std::fs::write(&path, pages::rotate(&scan, &[0], turn).unwrap()).unwrap();
         let (before, data) = render(&path, 0, 400);
         let note = data.geom.rect_to_pdf(Rect { x0: 0.6, y0: 0.6, x1: 0.8, y1: 0.7 });
-        let edit = Edit::Add(Annotation { shape: Shape::Rectangle { rect: note, width: 4.0 }, color: [1.0, 0.0, 0.0] });
+        let edit = Edit::Add(Annotation { shape: Shape::Rectangle { rect: note, width: 4.0 }, color: [1.0, 0.0, 0.0], style: Style::default() });
         std::fs::write(&path, annot::apply(&path, &[(0, edit)]).unwrap()).unwrap();
 
         let retouch = |ops: &[Op]| {

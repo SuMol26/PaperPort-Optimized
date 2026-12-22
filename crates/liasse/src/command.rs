@@ -125,6 +125,10 @@ pub enum Command {
     WindowsProperties,
     FolderNotes,
     Searchable,
+    EditAnnotation,
+    CopyAnnotation,
+    PasteAnnotation,
+    HideAnnotations,
 }
 
 pub struct Spec {
@@ -151,6 +155,10 @@ impl Command {
             WindowsProperties => ("Propriétés Windows", ph::WINDOWS_LOGO, "Taille, dates, partage et droits, dans la fenêtre de Windows", None),
             FolderNotes => ("Notes du dossier", ph::NOTEPAD, "Titre, auteur, sujet et mots-clés donnés à tout ce qui arrive dans ce dossier", None),
             Searchable => ("Écrire le texte lu", ph::TEXT_ALIGN_LEFT, "Rendre un PDF numérisé cherchable dans tous les programmes", None),
+            EditAnnotation => ("Modifier", ph::PENCIL_LINE, "Changer le texte, la couleur ou l'épaisseur de l'annotation choisie. Un double clic dessus fait pareil", None),
+            CopyAnnotation => ("Copier", ph::COPY, "Copier l'annotation choisie (Ctrl+C)", None),
+            PasteAnnotation => ("Coller", ph::CLIPBOARD, "Coller l'annotation copiée sur la page affichée (Ctrl+V)", None),
+            HideAnnotations => ("Masquer", ph::EYE_SLASH, "Masquer ou montrer les annotations, sans les effacer", None),
             Refresh => ("Actualiser", ph::ARROWS_CLOCKWISE, "Relire les dossiers et mettre l'index à jour", Some((NONE, Key::F5))),
             ViewThumbnails => ("En vignettes", ph::SQUARES_FOUR, "Afficher les vignettes", None),
             ViewDetails => ("En liste détaillée", ph::LIST_BULLETS, "Afficher la liste détaillée", None),
@@ -454,7 +462,8 @@ pub const VIEWER_TABS: &[TabSpec] = {
                     One(ToolRectangle),
                     One(ToolStamp),
                 ],
-                &[One(DeleteAnnotation)],
+                &[One(EditAnnotation), One(CopyAnnotation), One(PasteAnnotation), One(DeleteAnnotation)],
+                &[One(HideAnnotations)],
             ],
         },
         TabSpec {

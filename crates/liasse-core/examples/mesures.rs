@@ -139,12 +139,12 @@ fn main() -> anyhow::Result<()> {
     let stamp = Stamp::of(&big)?;
     timed("Ouvrir un PDF de 1 000 pages et afficher la première", || {
         engine.open(big.clone(), stamp, None);
-        let page = |page| PageKey { path: big.clone(), stamp, page, width: 1200 };
+        let page = |page| PageKey { path: big.clone(), stamp, page, width: 1200, notes: true };
         engine.want(vec![], vec![page(0)]);
         wait(&engine, |e| matches!(e, Event::Page { image: Ok(_), .. }));
     });
     timed("Afficher la page 700 de ce PDF", || {
-        engine.want(vec![], vec![PageKey { path: big.clone(), stamp, page: 700, width: 1200 }]);
+        engine.want(vec![], vec![PageKey { path: big.clone(), stamp, page: 700, width: 1200, notes: true }]);
         wait(&engine, |e| matches!(e, Event::Page { image: Ok(_), .. }));
     });
     engine.want(vec![], vec![]);
