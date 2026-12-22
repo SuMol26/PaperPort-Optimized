@@ -159,6 +159,8 @@ pub struct App {
     toasts: Vec<Toast>,
     clipboard: Option<Clipboard>,
     indexing: usize,
+    /// Pages numérisées à lire, et si cet ordinateur sait le faire.
+    reading: (usize, bool),
     now: f64,
     /// Ce qui dessine la fenêtre, pour l'indiquer dans « À propos ».
     pub graphics: String,
@@ -230,6 +232,7 @@ impl App {
             toasts: Vec::new(),
             clipboard: None,
             indexing: 0,
+            reading: (0, true),
             now: 0.0,
             graphics: "processeur".into(),
             redraws: None,
@@ -428,9 +431,9 @@ impl App {
             | FirstPage | LastPage | PageNumber => viewer.is_some(),
             MovePageUp | MovePageDown | DeletePages => settled && editable && pages > 1,
             InsertPages | ExtractPages => settled && editable,
-            CopyText => editable,
+            CopyText | ToolText => viewer.is_some(),
             ToolHand => viewer.is_some(),
-            ToolText | ToolHighlight | ToolPencil | ToolLine | ToolArrow | ToolRectangle | ToolTextBox
+            ToolHighlight | ToolPencil | ToolLine | ToolArrow | ToolRectangle | ToolTextBox
             | ToolNote | ToolStamp => editable,
             DeleteAnnotation => viewer.is_some_and(|v| v.selected_annotation.is_some()),
         }
@@ -964,6 +967,7 @@ impl App {
                     self.thumbs.put(ctx, key, image, pages);
                 }
                 Event::Indexing { left } => self.indexing = left,
+                Event::Reading { left, ready } => self.reading = (left, ready),
                 Event::Search { query, hits } => {
                     if self.search.sent.as_ref().is_some_and(|q| q.text == query) {
                         match hits {
@@ -978,7 +982,11 @@ impl App {
                 Event::Text { text } => {
                     let text = text.trim().to_owned();
                     if text.is_empty() {
-                        self.toast("Aucun texte ici. Cette page est peut-être une image numérisée.", true);
+                        self.toast(match self.reading {
+                            (_, false) => "Pour lire les pages numérisées, ajoutez la reconnaissance de texte de votre langue dans les paramètres de Windows.",
+                            (1.., _) => "Aucun texte ici pour l'instant. Des pages numérisées sont encore en cours de lecture.",
+                            _ => "Aucun texte trouvé ici.",
+                        }, true);
                     } else {
                         self.toast(format!("Texte copié ({} caractères).", text.chars().count()), false);
                         ctx.copy_text(text);
@@ -1371,6 +1379,9 @@ impl App {
                     ui.label(RichText::new(format!("{busy} en cours…")).strong());
                 } else if self.indexing > 0 {
                     ui.label(RichText::new(format!("Indexation : {} à lire", self.indexing)).color(muted));
+                } else if let (left @ 1.., true) = self.reading {
+                    let text = if left > 1 { format!("Lecture des scans : {left} pages") } else { "Lecture d'un scan".into() };
+                    ui.label(RichText::new(text).color(muted));
                 }
             });
         });

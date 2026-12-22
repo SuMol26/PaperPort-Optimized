@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **36 faites, 19 en partie, 78 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **37 faites, 21 en partie, 75 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -174,9 +174,9 @@ pour les options absentes de l'édition SE.
 
 | Option | État | Remarque |
 |---|---|---|
-| Copier ou afficher le texte d'une image | ⬜ |  |
-| PDF image avec recherches | ⬜ |  |
-| Choix de la langue (environ 120) | ⬜ |  |
+| Copier ou afficher le texte d'une image | ✅ | Par la reconnaissance de texte de Windows, sur l'ordinateur |
+| PDF image avec recherches | 🟡 | Trouvé et surligné dans Liasse ; le texte n'est pas écrit dans le PDF |
+| Choix de la langue (environ 120) | 🟡 | Celle de Windows ; pas de choix dans Liasse |
 | Sortie Word, Excel, RTF, HTML, WordPerfect, texte, CSV | ⬜ |  |
 | Compression MRC | ⬜ | Grisé dans l'édition SE |
 

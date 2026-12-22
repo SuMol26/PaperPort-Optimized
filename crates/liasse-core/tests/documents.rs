@@ -11,6 +11,7 @@ use liasse_core::index::Matching;
 use liasse_core::library::{History, Stamp};
 use liasse_core::pages::{self, Info};
 use liasse_core::pdfium;
+use liasse_devices::Word;
 use lopdf::{Document, Object, Stream, dictionary};
 
 /// PDF dont les pages (200 × 300 points) portent chacune un texte. Les attributs
@@ -390,4 +391,78 @@ fn a_word_document_gets_a_preview_of_its_first_page() {
     assert_eq!(image.height(), 384);
     let ink = image.pixels().filter(|p| p.0[0] < 160).count();
     assert!(ink > 200, "{ink} pixels foncés");
+}
+
+/// Image et PDF d'une page numérisée : le même texte, en pixels seulement.
+fn scanned(folder: &Path) -> [PathBuf; 2] {
+    let source = folder.join("source.pdf");
+    sample(&source, &["Facture numero 2026"]);
+    let (image, _) = render(&source, 0, 1600);
+    std::fs::remove_file(&source).unwrap();
+    let picture = folder.join("photo.png");
+    image::DynamicImage::from(image).into_rgb8().save(&picture).unwrap();
+    let pdf = folder.join("scan.pdf");
+    std::fs::write(&pdf, pages::image_to_pdf(&picture).unwrap()).unwrap();
+    [picture, pdf]
+}
+
+fn scans_are_read(engine: &Engine, root: &Path, scans: &[PathBuf; 2]) {
+    engine.sync(vec![root.to_path_buf()]);
+    wait(engine, |e| match e {
+        Event::Reading { left: 0, ready: true } => Some(()),
+        Event::Reading { ready: false, .. } => panic!("aucun lecteur de texte"),
+        _ => None,
+    });
+    engine.search(SearchQuery { text: "facture 2026".into(), scope: vec![root.into()], matching: Matching::Words });
+    let mut hits = wait(engine, |e| match e {
+        Event::Search { hits, .. } => Some(hits.unwrap().into_iter().map(|h| h.path).collect::<Vec<_>>()),
+        _ => None,
+    });
+    hits.sort();
+    assert_eq!(hits, scans);
+    for path in scans {
+        let stamp = Stamp::of(path).unwrap();
+        engine.find(path.clone(), stamp, "facture".into(), 0, 1);
+        let rects = wait(engine, |e| match e {
+            Event::Found { rects, .. } => Some(rects),
+            Event::FindDone { .. } => panic!("introuvable dans {}", path.display()),
+            _ => None,
+        });
+        // Le texte commence à 20 points du bord, sur une page de 200 × 300.
+        assert_eq!(rects.len(), 1);
+        assert!((rects[0].x0 - 0.1).abs() < 0.03 && (rects[0].y1 - 0.167).abs() < 0.03, "{:?}", rects[0]);
+        engine.text(path.clone(), stamp, 0, Some(Rect { x0: 0.0, y0: 0.1, x1: 1.0, y1: 0.2 }));
+        let text = wait(engine, |e| match e {
+            Event::Text { text } => Some(text),
+            _ => None,
+        });
+        assert_eq!(text.trim(), "Facture numero 2026");
+    }
+}
+
+#[test]
+fn scanned_pages_are_read_then_found() {
+    let (data, docs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let scans = scanned(docs.path());
+    let engine = Engine::start_with(data.path(), || {}, || {
+        Ok(Box::new(|image| {
+            assert!(image.pixels().any(|p| p.0[0] < 90), "page blanche");
+            let word = |text: &str, x: f32| Word { text: text.into(), area: [x, 0.13, x + 0.15, 0.17], line: 0 };
+            Ok(vec![word("Facture", 0.1), word("numero", 0.3), word("2026", 0.5)])
+        }))
+    });
+    scans_are_read(&engine.unwrap(), docs.path(), &scans);
+}
+
+/// Avec la vraie reconnaissance de texte de Windows.
+#[cfg(windows)]
+#[test]
+fn windows_reads_scanned_pages() {
+    let docs = tempfile::tempdir().unwrap();
+    let scans = scanned(docs.path());
+    let (_data, engine) = engine();
+    let start = std::time::Instant::now();
+    scans_are_read(&engine, docs.path(), &scans);
+    let language = liasse_devices::ocr::Reader::open().unwrap().language().unwrap();
+    println!("LECTURE DU TEXTE : langue {language}, deux pages en {} ms", start.elapsed().as_millis());
 }

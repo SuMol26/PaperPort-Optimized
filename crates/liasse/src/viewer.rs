@@ -226,7 +226,7 @@ impl Viewer {
     }
 
     pub fn find_text(&mut self, text: String) {
-        if !text.is_empty() && self.kind == Kind::Pdf {
+        if !text.is_empty() {
             self.find.open = true;
             self.find.text = text;
         }
@@ -317,6 +317,11 @@ impl Viewer {
     }
 
     fn geom(&self, page: usize) -> Option<PageGeom> {
+        if self.kind == Kind::Image {
+            let State::Ready(doc) = &self.state else { return None };
+            let [x1, y1] = *doc.sizes.get(page)?;
+            return Some(PageGeom { bounds: geom::Rect { x0: 0.0, y0: 0.0, x1, y1 }, rotation: 0 });
+        }
         self.pages.get(&page)?.data.as_ref().map(|d| d.geom)
     }
 
@@ -491,7 +496,7 @@ impl Viewer {
                 self.find.open = false;
             }
         });
-        if self.find.text != self.find.sent && self.ready() && self.kind == Kind::Pdf {
+        if self.find.text != self.find.sent && self.ready() {
             self.find.sent = self.find.text.clone();
             self.find.found.clear();
             self.find.done = false;
@@ -810,7 +815,7 @@ impl Viewer {
                 if !stopped {
                     ui.painter().rect(frame, 0.0, p.accent.gamma_multiply(0.12), Stroke::new(1.0, p.accent), StrokeKind::Inside);
                 } else if self.tool == Tool::Text {
-                    app.engine.text(self.path.clone(), self.stamp, page, Some(area));
+                    app.engine.text(self.path.clone(), self.stamp, page, Some(geom.rect_to_view(area)));
                 } else if self.tool == Tool::Stamp {
                     self.add_stamp(app, page, area, color);
                 } else {

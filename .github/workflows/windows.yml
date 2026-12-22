@@ -46,11 +46,21 @@ jobs:
         continue-on-error: true
         run: Enable-WindowsOptionalFeature -Online -NoRestart -FeatureName Printing-PrintToPDFServices-Features
 
+      - name: Reconnaissance de texte de Windows
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Add-WindowsCapability -Online -Name 'Language.OCR~~~en-US~0.0.1.0'
+          Get-WindowsCapability -Online -Name 'Language.OCR*' | Where-Object State -eq Installed | Select-Object Name
+
       - name: Tests
         run: cargo test --workspace --locked
 
       - name: Scanners et impression
         run: cargo test -p liasse-devices --locked -- --nocapture
+
+      - name: Lecture du texte des scans
+        run: cargo test -p liasse-core --locked --test documents windows_reads -- --nocapture
 
       - name: Compilation
         run: cargo build --release --locked

@@ -15,4 +15,5 @@ pub mod library;
 pub mod pages;
 pub mod pdfium;
 mod preview;
+mod words;
 pub mod thumbs;

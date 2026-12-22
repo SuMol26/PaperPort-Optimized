@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use liasse_devices::Word;
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::library::{Item, Stamp, name_of};
+use crate::words;
 
 /// Ce qu'on retient d'un document.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -18,6 +20,16 @@ pub struct Record {
     pub notes: String,
     pub body: String,
     pub pages: u32,
+    /// Pages sans texte, à lire comme des images.
+    pub scans: Vec<u32>,
+}
+
+/// Page numérisée dont le texte reste à lire.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unread {
+    pub path: PathBuf,
+    pub stamp: Stamp,
+    pub page: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,8 +66,16 @@ impl Index {
                 mtime INTEGER NOT NULL, size INTEGER NOT NULL, pages INTEGER NOT NULL);
              CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
                 name, title, author, subject, keywords, notes, body,
-                tokenize=\"unicode61 remove_diacritics 2\", prefix='2 3');",
+                tokenize=\"unicode61 remove_diacritics 2\", prefix='2 3');
+             CREATE TABLE IF NOT EXISTS unread(
+                item INTEGER NOT NULL, page INTEGER NOT NULL, PRIMARY KEY(item, page)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS words(
+                item INTEGER NOT NULL, page INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(item, page));",
         )?;
+        // Un index d'avant la lecture des scans ne sait pas quelles pages sont à lire : tout relire.
+        if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < 1 {
+            db.execute_batch("BEGIN; UPDATE item SET mtime=-1; PRAGMA user_version=1; COMMIT;")?;
+        }
         Ok(Self { db })
     }
 
@@ -68,7 +88,10 @@ impl Index {
             params![key, stamp.mtime, stamp.size as i64, r.pages],
             |row| row.get(0),
         )?;
-        tx.execute("DELETE FROM fts WHERE rowid=?1", [id])?;
+        forget(&tx, id)?;
+        for page in &r.scans {
+            tx.execute("INSERT OR IGNORE INTO unread(item, page) VALUES(?1,?2)", [id, *page as i64])?;
+        }
         tx.execute(
             "INSERT INTO fts(rowid,name,title,author,subject,keywords,notes,body)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
@@ -103,12 +126,61 @@ impl Index {
         if purge && !known.is_empty() {
             let tx = self.db.transaction()?;
             for (id, _) in known.values() {
-                tx.execute("DELETE FROM fts WHERE rowid=?1", [id])?;
+                forget(&tx, *id)?;
                 tx.execute("DELETE FROM item WHERE id=?1", [id])?;
             }
             tx.commit()?;
         }
         Ok(stale)
+    }
+
+    /// Pages à lire, les documents les plus récents d'abord.
+    pub fn unread(&self) -> Result<Vec<Unread>> {
+        let pages = self
+            .db
+            .prepare_cached(
+                "SELECT item.path, item.mtime, item.size, unread.page FROM unread JOIN item ON item.id=unread.item
+                 ORDER BY item.mtime DESC, item.id, unread.page",
+            )?
+            .query_map([], |r| {
+                Ok(Unread {
+                    path: PathBuf::from(r.get::<_, String>(0)?),
+                    stamp: Stamp { mtime: r.get(1)?, size: r.get::<_, i64>(2)? as u64 },
+                    page: r.get::<_, i64>(3)? as usize,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(pages)
+    }
+
+    /// Ajoute les mots lus sur une page. Sans effet si le document a changé entre-temps.
+    pub fn read(&mut self, page: &Unread, found: &[Word]) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(id) = item(&tx, &page.path, page.stamp)? else { return Ok(()) };
+        let number = page.page as i64;
+        if tx.execute("DELETE FROM unread WHERE item=?1 AND page=?2", [id, number])? == 1 && !found.is_empty() {
+            tx.execute(
+                "INSERT OR REPLACE INTO words(item, page, data) VALUES(?1,?2,?3)",
+                params![id, number, words::encode(found)],
+            )?;
+            tx.execute(
+                "UPDATE fts SET body = body || char(10) || ?2 WHERE rowid=?1",
+                params![id, words::text(found, None)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Mots lus sur une page numérisée. Vide si elle n'en a pas, ou n'est pas encore lue.
+    pub fn words(&self, path: &Path, stamp: Stamp, page: usize) -> Result<Vec<Word>> {
+        let Some(id) = item(&self.db, path, stamp)? else { return Ok(Vec::new()) };
+        let data: Option<String> = self
+            .db
+            .prepare_cached("SELECT data FROM words WHERE item=?1 AND page=?2")?
+            .query_row([id, page as i64], |r| r.get(0))
+            .optional()?;
+        Ok(data.map(|data| words::decode(&data)).unwrap_or_default())
     }
 
     pub fn len(&self) -> Result<usize> {
@@ -154,6 +226,20 @@ impl Index {
             .collect::<Result<_, _>>()?;
         Ok(hits)
     }
+}
+
+fn item(db: &Connection, path: &Path, stamp: Stamp) -> Result<Option<i64>> {
+    Ok(db
+        .prepare_cached("SELECT id FROM item WHERE path=?1 AND mtime=?2 AND size=?3")?
+        .query_row(params![path.to_string_lossy(), stamp.mtime, stamp.size as i64], |r| r.get(0))
+        .optional()?)
+}
+
+fn forget(db: &Connection, id: i64) -> Result<()> {
+    db.execute("DELETE FROM fts WHERE rowid=?1", [id])?;
+    db.execute("DELETE FROM unread WHERE item=?1", [id])?;
+    db.execute("DELETE FROM words WHERE item=?1", [id])?;
+    Ok(())
 }
 
 fn folder_prefix(folder: &Path) -> String {
@@ -219,6 +305,28 @@ mod tests {
         assert_eq!(find("recu", &root.join("a"), Matching::Words), std::slice::from_ref(&a));
         assert_eq!(find("taxe d'habitation", &root, Matching::Phrase), [a]);
         assert!(find("habitation taxe", &root, Matching::Phrase).is_empty());
+    }
+
+    #[test]
+    fn scanned_pages_become_searchable() {
+        let (_dir, mut index, root) = setup();
+        let (path, stamp) = (root.join("scan.pdf"), Stamp { mtime: 5, size: 9 });
+        let scan = Record { pages: 2, scans: vec![1], ..record("page une") };
+        index.put(&path, stamp, &scan).unwrap();
+        let [page] = &index.unread().unwrap()[..] else { panic!() };
+        let words = [Word { text: "Électricité".into(), area: [0.1, 0.1, 0.4, 0.2], line: 0 }];
+        // Une lecture faite sur l'ancienne version du fichier est ignorée.
+        index.read(&Unread { stamp: Stamp { mtime: 4, size: 9 }, ..page.clone() }, &words).unwrap();
+        assert_eq!(index.unread().unwrap().len(), 1);
+        index.read(page, &words).unwrap();
+        assert!(index.unread().unwrap().is_empty());
+        assert_eq!(index.words(&path, stamp, 1).unwrap(), words);
+        for q in ["electricite", "une"] {
+            assert_eq!(index.search(q, std::slice::from_ref(&root), Matching::Words, 10).unwrap().len(), 1, "{q}");
+        }
+        index.sync(&root, &[], true).unwrap();
+        index.put(&path, stamp, &record("")).unwrap();
+        assert!(index.words(&path, stamp, 1).unwrap().is_empty());
     }
 
     #[test]
