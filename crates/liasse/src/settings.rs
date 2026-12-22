@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use liasse_core::library;
+use liasse_core::pages::Info;
 use liasse_devices::ScanSettings;
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +49,7 @@ pub struct Root {
     pub path: PathBuf,
     /// Position dans la palette des dossiers.
     pub color: u8,
-    /// Nom choisi dans PaperPort ; vide, c'est celui du dossier.
+    /// Nom choisi ici ou dans PaperPort ; vide, c'est celui du dossier.
     pub name: String,
 }
 
@@ -95,6 +96,10 @@ pub struct Settings {
     pub keep_originals: bool,
     /// Chercher une nouvelle version à chaque lancement.
     pub look_for_updates: bool,
+    /// Dossier montré au lancement. Sinon, le premier.
+    pub start_folder: Option<PathBuf>,
+    /// Propriétés données à ce qui arrive dans ces dossiers.
+    pub notes: Vec<(PathBuf, Info)>,
     /// Agrandissement de toute l'interface.
     pub interface_scale: f32,
     /// Barre d'accès rapide.
@@ -126,6 +131,8 @@ impl Default for Settings {
             scan_assistant: true,
             keep_originals: false,
             look_for_updates: true,
+            start_folder: None,
+            notes: Vec::new(),
             interface_scale: 1.0,
             quick: QUICK.to_vec(),
             annotation_color: [0xFF, 0xD5, 0x3D],
@@ -157,6 +164,18 @@ impl Settings {
 
     pub fn save(&self, data: &Path) -> anyhow::Result<()> {
         library::write_atomic(&data.join("reglages.json"), &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// Notes du dossier, s'il en a.
+    pub fn notes_for(&self, folder: &Path) -> Option<&Info> {
+        self.notes.iter().find(|(path, _)| path == folder).map(|(_, info)| info)
+    }
+
+    pub fn set_notes(&mut self, folder: PathBuf, info: Info) {
+        self.notes.retain(|(path, _)| *path != folder);
+        if info != Info::default() {
+            self.notes.push((folder, info));
+        }
     }
 
     pub fn root_paths(&self) -> Vec<PathBuf> {

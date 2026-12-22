@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use egui::{
-    Align2, Color32, FontId, Frame, Key, Margin, Panel, Rect, RichText, ScrollArea, Sense,
+    Align2, Color32, FontId, Frame, Key, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as ph;
@@ -36,6 +36,8 @@ pub struct Desktop {
     scroll_to: Option<usize>,
     columns: usize,
     sorted: Option<(SortBy, bool)>,
+    /// Rectangle tracé dans le vide : son départ, et ce qui était déjà choisi.
+    marquee: Option<(Pos2, Vec<PathBuf>)>,
     /// Dossiers visités avant celui-ci.
     visited: Vec<PathBuf>,
 }
@@ -201,6 +203,35 @@ impl Desktop {
         }
     }
 
+    /// Suit le rectangle tracé à la souris depuis le vide, et choisit ce qu'il touche.
+    fn trace(&mut self, ui: &Ui, background: &egui::Response, origin: Pos2, place: impl Fn(usize) -> Rect) -> Option<Rect> {
+        if background.drag_started_by(egui::PointerButton::Primary)
+            && let Some(at) = ui.input(|i| i.pointer.press_origin())
+        {
+            let kept = if ui.input(|i| i.modifiers.command || i.modifiers.shift) { self.selected_in_order() } else { vec![] };
+            self.marquee = Some((at - origin.to_vec2(), kept));
+        }
+        if !background.dragged() {
+            self.marquee = None;
+        }
+        let (start, kept) = self.marquee.clone()?;
+        let at = ui.ctx().pointer_interact_pos()?;
+        let area = Rect::from_two_pos(start + origin.to_vec2(), at);
+        self.selected.clear();
+        self.select_more(kept);
+        let touched: Vec<_> =
+            (0..self.items.len()).filter(|&i| place(i).intersects(area)).map(|i| self.items[i].path.clone()).collect();
+        self.select_more(touched);
+        // Au bord, la liste défile sous le rectangle.
+        let view = ui.clip_rect();
+        let beyond = (view.top() + 20.0 - at.y).max(0.0) - (at.y - view.bottom() + 20.0).max(0.0);
+        if beyond != 0.0 {
+            ui.scroll_with_delta(vec2(0.0, beyond.clamp(-30.0, 30.0)));
+            ui.ctx().request_repaint();
+        }
+        Some(area)
+    }
+
     fn keyboard(&mut self, ui: &Ui, columns: usize) -> bool {
         if self.items.is_empty() || ui.ctx().egui_wants_keyboard_input() {
             return false;
@@ -226,12 +257,25 @@ impl Desktop {
     }
 }
 
+/// Fait suivre le pointeur par ce qui est glissé.
+fn drag(ui: &Ui, response: &egui::Response, paths: Vec<PathBuf>, name: &str) {
+    let text = if paths.len() > 1 { format!("{} éléments", paths.len()) } else { name.to_owned() };
+    response.dnd_set_drag_payload(Dragged(paths));
+    if let Some(at) = ui.ctx().pointer_interact_pos() {
+        egui::Area::new(egui::Id::unique("glisse"))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .fixed_pos(at + vec2(14.0, 10.0))
+            .show(ui.ctx(), |ui| Frame::popup(ui.style()).show(ui, |ui| ui.label(text)));
+    }
+}
+
 const ITEM_MENU: [&[Command]; 5] = [
-    &[Command::Open, Command::OpenExternal, Command::Reveal],
+    &[Command::Open, Command::OpenExternal, Command::Reveal, Command::SaveAs],
     &[Command::Copy, Command::Cut, Command::CopyTo, Command::MoveTo],
     &[Command::Stack, Command::Unstack, Command::ToPdf],
     &[Command::RotateLeft, Command::RotateRight],
-    &[Command::Rename, Command::Properties, Command::Duplicate, Command::Delete],
+    &[Command::Rename, Command::Properties, Command::WindowsProperties, Command::Duplicate, Command::Delete],
 ];
 
 impl App {
@@ -305,7 +349,7 @@ impl App {
         let current = self.desktop.folder.as_deref() == Some(path);
 
         let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
+            ui.allocate_exact_size(vec2(ui.available_width(), 31.0), if root.is_some() { Sense::click() } else { Sense::click_and_drag() });
         let dropping = response.dnd_hover_payload::<Dragged>().is_some();
         if current || dropping || response.hovered() {
             let fill = if current || dropping { p.accent_soft } else { p.raised };
@@ -338,6 +382,9 @@ impl App {
         ui.painter().galley(pos2(x + 42.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Dossier {name}")));
 
+        if response.drag_started() || response.dragged() {
+            drag(ui, &response, vec![path.into()], &name);
+        }
         if response.clicked() {
             self.go_to(path.into());
         }
@@ -352,8 +399,45 @@ impl App {
                 self.dialog = Some(crate::dialog::Dialog::NewFolder { parent: path.into(), name: String::new() });
                 ui.close();
             }
+            ui.separator();
+            if ui.button("Copier le dossier").clicked() {
+                self.copy_files(vec![path.into()], false);
+                ui.close();
+            }
+            if root.is_none() && ui.button("Couper le dossier").clicked() {
+                self.copy_files(vec![path.into()], true);
+                ui.close();
+            }
+            if ui.add_enabled(liasse_devices::shell::has_files(), egui::Button::new("Coller dans ce dossier")).clicked() {
+                self.paste_files(path.into());
+                ui.close();
+            }
+            if root.is_none() && ui.button("Supprimer le dossier").clicked() {
+                self.dialog = Some(crate::dialog::Dialog::DeleteFolder { path: path.into() });
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Notes du dossier").clicked() {
+                self.open_notes(path.into());
+                ui.close();
+            }
+            let mut first = self.settings.start_folder.as_deref() == Some(path);
+            if ui.checkbox(&mut first, "Ouvrir au lancement").changed() {
+                self.settings.start_folder = first.then(|| path.into());
+                ui.close();
+            }
+            if ui.button("Propriétés Windows").clicked() {
+                self.windows_properties(path);
+                ui.close();
+            }
+            ui.separator();
             match root {
                 Some(index) => {
+                    if ui.button("Renommer ici").on_hover_text("Le dossier du disque garde son nom.").clicked() {
+                        let name = self.settings.roots[index].label();
+                        self.dialog = Some(crate::dialog::Dialog::RenameRoot { path: path.into(), name });
+                        ui.close();
+                    }
                     ui.horizontal(|ui| {
                         for (i, tint) in theme::FOLDERS.iter().enumerate() {
                             if ui.button(RichText::new(ph::FOLDER).color(*tint)).clicked() {
@@ -437,6 +521,16 @@ impl App {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         let mut last_visible = 0;
         area.show_rows(ui, cell.y, rows, |ui, range| {
+            // Coin du premier élément, même quand il est défilé hors de la vue.
+            let origin = ui.max_rect().min - vec2(0.0, range.start as f32 * (cell.y + GAP));
+            let background = ui.interact(ui.clip_rect(), ui.scope_id().with("fond"), Sense::click_and_drag());
+            if background.clicked() {
+                self.desktop.select_none();
+            }
+            let marquee = self.desktop.trace(ui, &background, origin, |index| {
+                let at = vec2((index % columns) as f32, (index / columns) as f32) * (cell + vec2(GAP, GAP));
+                Rect::from_min_size(origin + at, cell)
+            });
             for row in range {
                 ui.horizontal(|ui| {
                     for index in row * columns..((row + 1) * columns).min(self.desktop.items.len()) {
@@ -445,6 +539,10 @@ impl App {
                         last_visible = index;
                     }
                 });
+            }
+            if let Some(marquee) = marquee {
+                let p = theme::palette(ui.ctx());
+                ui.painter().rect(marquee, 2.0, p.accent.gamma_multiply(0.15), Stroke::new(1.0, p.accent), StrokeKind::Inside);
             }
         });
         // Prépare les deux lignes suivantes pendant qu'on regarde celles-ci.
@@ -501,16 +599,7 @@ impl App {
             self.open(item.path.clone());
         }
         if response.drag_started() || response.dragged() {
-            response.dnd_set_drag_payload(Dragged(self.desktop.selected_in_order()));
-            if let Some(at) = ui.ctx().pointer_interact_pos() {
-                let count = self.desktop.selected.len();
-                let text = if count > 1 { format!("{count} éléments") } else { item.name.clone() };
-                egui::Area::new(egui::Id::unique("glisse"))
-                    .order(egui::Order::Tooltip)
-                    .interactable(false)
-                    .fixed_pos(at + vec2(14.0, 10.0))
-                    .show(ui.ctx(), |ui| Frame::popup(ui.style()).show(ui, |ui| ui.label(text)));
-            }
+            drag(ui, response, self.desktop.selected_in_order(), &item.name);
         }
         if let Some(dragged) = response.dnd_release_payload::<Dragged>()
             && !dragged.0.contains(&item.path)

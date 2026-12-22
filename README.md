@@ -23,7 +23,9 @@ recherche) avec un code et une identité visuelle originaux.
 - **Pages** : empiler, séparer, déplacer, tourner, insérer, extraire, supprimer.
 - **Annotations** PDF standard : surligneur, crayon, trait, flèche, cadre, texte, note, tampon.
 - **Recherche** dans le contenu de toute la bibliothèque, sans tenir compte des accents.
-- **Annuler** (Ctrl+Z) pour toutes les opérations sur les fichiers.
+- **Annuler** (Ctrl+Z) et **Rétablir** (Ctrl+Y) pour les opérations sur les fichiers.
+- **Dossiers** : copier, déplacer ou supprimer en entier, notes données aux nouveaux documents.
+- **Enregistrer sous** PDF, JPEG, PNG, TIFF ou BMP ; copier et coller avec l'Explorateur ; réparer un PDF.
 
 L'OCR, la retouche d'image et les scanners TWAIN ne sont pas encore là :
 [docs/options.md](docs/options.md) suit chaque option de PaperPort 14.

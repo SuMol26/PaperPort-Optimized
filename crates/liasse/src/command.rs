@@ -119,6 +119,11 @@ pub enum Command {
     ContactSheet,
     BlankPdf,
     Compose,
+    Redo,
+    SaveAs,
+    Repair,
+    WindowsProperties,
+    FolderNotes,
 }
 
 pub struct Spec {
@@ -139,6 +144,11 @@ impl Command {
             NewFolder => ("Nouveau dossier", ph::FOLDER_PLUS, "Créer un dossier ici", Some((Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::N))),
             AddRoot => ("Ajouter un dossier", ph::FOLDER_OPEN, "Afficher un dossier existant, sans rien déplacer", None),
             Undo => ("Annuler", ph::ARROW_COUNTER_CLOCKWISE, "Annuler la dernière opération sur les fichiers", Some((CTRL, Key::Z))),
+            Redo => ("Rétablir", ph::ARROW_CLOCKWISE, "Refaire l'opération annulée", Some((CTRL, Key::Y))),
+            SaveAs => ("Enregistrer sous…", ph::FLOPPY_DISK, "Enregistrer en PDF, JPEG, PNG, TIFF ou BMP, avec le choix des couleurs et de la résolution", Some((Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S))),
+            Repair => ("Réparer un PDF", ph::WRENCH, "Réécrire un PDF abîmé avec tout ce qui peut y être retrouvé", None),
+            WindowsProperties => ("Propriétés Windows", ph::WINDOWS_LOGO, "Taille, dates, partage et droits, dans la fenêtre de Windows", None),
+            FolderNotes => ("Notes du dossier", ph::NOTEPAD, "Titre, auteur, sujet et mots-clés donnés à tout ce qui arrive dans ce dossier", None),
             Refresh => ("Actualiser", ph::ARROWS_CLOCKWISE, "Relire les dossiers et mettre l'index à jour", Some((NONE, Key::F5))),
             ViewThumbnails => ("En vignettes", ph::SQUARES_FOUR, "Afficher les vignettes", None),
             ViewDetails => ("En liste détaillée", ph::LIST_BULLETS, "Afficher la liste détaillée", None),
@@ -258,8 +268,8 @@ impl Command {
             Quit | Close | ToolErase | ToolKeep | CleanEdges | Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
             Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow | Update | PastePages | BlankPdf => [0x4F, 0xB8, 0x6B],
             ToolCrop | TrimMargins | FillHoles | Despeckle | Stack | Unstack | NumberPages | CopyPages | FourUp | ContactSheet | Compose | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
-            Straighten | Undo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
-            Retouch | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
+            Straighten | Undo | Redo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
+            Retouch | Repair | FolderNotes | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
             _ => [0x6F, 0xAE, 0xF0],
         };
         Color32::from_rgb(r, g, b)
@@ -270,7 +280,7 @@ impl Command {
         use Command::*;
         matches!(
             self,
-            ScanNow | ScanSettings | Undo | Refresh | RotateLeft | RotateRight | Rotate180 | FolderBack | FitHeight | Arrange | FirstPage | LastPage | MovePageUp | MovePageDown | PreviousPage | NextPage
+            ScanNow | ScanSettings | Undo | Redo | Refresh | RotateLeft | RotateRight | Rotate180 | FolderBack | FitHeight | Arrange | FirstPage | LastPage | MovePageUp | MovePageDown | PreviousPage | NextPage
                 | FitWidth | ToolArrow | ToolLine
         )
     }
@@ -329,13 +339,13 @@ pub struct TabSpec {
 /// Menu du bouton rond de PaperPort, en haut à gauche.
 pub const MAIN_MENU: &[&[Command]] = {
     use Command::*;
-    &[&[NewFolder, Open, Import], &[Print], &[Enlarge, ToggleTheme, Options, About], &[Quit]]
+    &[&[NewFolder, Open, Import, SaveAs], &[Print], &[Enlarge, ToggleTheme, Options, About], &[Quit]]
 };
 
 /// Le même, dans la fenêtre d'un document. Rien n'y ferme toute l'application.
 pub const VIEWER_MENU: &[&[Command]] = {
     use Command::*;
-    &[&[Back, OpenExternal, OpenWith], &[Print], &[Enlarge, ToggleTheme, About], &[Close]]
+    &[&[Back, OpenExternal, OpenWith, SaveAs], &[Print], &[Enlarge, ToggleTheme, About], &[Close]]
 };
 
 /// Accès rapide de la fenêtre d'image de PaperPort.
@@ -373,7 +383,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
             name: "Édition",
             groups: &[
                 &[One(Paste), One(Cut), One(Copy), One(Delete)],
-                &[One(Undo)],
+                &[One(Undo), One(Redo)],
                 &[One(SelectAll), One(SelectNone)],
             ],
         },
@@ -391,7 +401,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
         TabSpec {
             tab: Tab::Tools,
             name: "Outils",
-            groups: &[&[One(ManageFolders), One(NewFolder), One(BlankPdf)], &[One(Explorer), One(Reveal)]],
+            groups: &[&[One(ManageFolders), One(NewFolder), One(FolderNotes)], &[One(BlankPdf), One(Repair)], &[One(Explorer), One(Reveal), One(WindowsProperties)]],
         },
         TabSpec { tab: Tab::Help, name: "Aide", groups: &[&[One(Update), One(About)]] },
     ]
@@ -414,7 +424,7 @@ pub const VIEWER_TABS: &[TabSpec] = {
         TabSpec {
             tab: Tab::PageEdit,
             name: "Édition",
-            groups: &[&[One(Undo)], &[One(CopyText), One(ToolText)], &[One(Find)]],
+            groups: &[&[One(Undo), One(Redo)], &[One(CopyText), One(ToolText)], &[One(Find)]],
         },
         TabSpec {
             tab: Tab::PageView,

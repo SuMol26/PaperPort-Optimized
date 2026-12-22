@@ -10,7 +10,7 @@ use egui_phosphor::regular as ph;
 use image::RgbaImage;
 use liasse_core::engine::{Engine, ThumbKey};
 use liasse_core::library::{Change, History, Kind, NewFile, Stamp, name_of};
-use liasse_core::pages;
+use liasse_core::pages::{self, Info};
 use liasse_devices::{Color, Paper, ScanSettings, ScannedPage, Scanner, Source, print, scan};
 
 use crate::app::{App, Done, Post};
@@ -56,6 +56,8 @@ pub struct Capture {
     pub saving: bool,
     /// « Abandonner » demande confirmation.
     leaving: bool,
+    /// Notes du dossier, à donner au document.
+    notes: Option<Info>,
 }
 
 impl Capture {
@@ -73,6 +75,7 @@ impl Capture {
             batches: 0,
             saving: false,
             leaving: false,
+            notes: None,
         }
     }
 
@@ -80,7 +83,7 @@ impl Capture {
         if self.pages.is_empty() {
             return Ok(Vec::new());
         }
-        write(history, &self.pages, &self.folder, &self.name)
+        write(history, &self.pages, &self.folder, &self.name, self.notes.as_ref())
     }
 
     /// Range les versos entre les rectos. Le paquet retourné arrive dernière feuille en tête.
@@ -100,8 +103,12 @@ impl Capture {
     }
 }
 
-fn write(history: &mut History, pages: &[Vec<u8>], folder: &Path, name: &str) -> Result<Vec<PathBuf>> {
-    let create = vec![NewFile { folder, stem: name.trim().to_owned(), bytes: pages::join(pages)? }];
+fn write(history: &mut History, pages: &[Vec<u8>], folder: &Path, name: &str, notes: Option<&Info>) -> Result<Vec<PathBuf>> {
+    let mut bytes = pages::join(pages)?;
+    if let Some(notes) = notes {
+        bytes = pages::complete_info(&bytes, notes)?;
+    }
+    let create = vec![NewFile { folder, stem: name.trim().to_owned(), bytes }];
     history.change("Numériser", Change { create, ..Default::default() })
 }
 
@@ -166,7 +173,8 @@ impl App {
 
     fn start_scan(&mut self, backs: bool) {
         let (Some(scanner), Some(folder)) = (self.settings.scanner.clone(), self.desktop.folder.clone()) else { return };
-        let capture = self.capture.get_or_insert_with(|| Capture::new(folder));
+        let notes = self.settings.notes_for(&folder).cloned();
+        let capture = self.capture.get_or_insert_with(|| Capture { notes, ..Capture::new(folder) });
         if capture.running || capture.saving {
             return;
         }
@@ -268,8 +276,9 @@ impl App {
         let Some(capture) = &mut self.capture else { return };
         capture.saving = true;
         let (pages, folder, name) = (capture.pages.clone(), capture.folder.clone(), capture.name.clone());
+        let notes = capture.notes.clone();
         self.run("Enregistrement", vec![], move |history| {
-            let select = write(history, &pages, &folder, &name)?;
+            let select = write(history, &pages, &folder, &name, notes.as_ref())?;
             let message = Some(format!("Enregistré : {}", name_of(&select[0])));
             Ok(Done { select, message, ..Default::default() })
         });

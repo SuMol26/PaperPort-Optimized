@@ -120,3 +120,39 @@ pub mod scan {
         bail!("La numérisation demande Windows.")
     }
 }
+
+/// Presse-papiers propre à l'application, pour les essais.
+pub mod shell {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use anyhow::{Context, Result, bail};
+
+    static COPIED: Mutex<Option<(Vec<PathBuf>, bool)>> = Mutex::new(None);
+
+    fn copied() -> MutexGuard<'static, Option<(Vec<PathBuf>, bool)>> {
+        COPIED.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn properties(_path: &Path) -> Result<()> {
+        bail!("Les propriétés demandent Windows.")
+    }
+
+    pub fn copy_files(paths: &[PathBuf], cut: bool, _owner: isize) -> Result<()> {
+        *copied() = Some((paths.to_vec(), cut));
+        Ok(())
+    }
+
+    pub fn has_files() -> bool {
+        copied().is_some()
+    }
+
+    pub fn files(_owner: isize) -> Result<(Vec<PathBuf>, bool)> {
+        copied().clone().context("Aucun fichier copié.")
+    }
+
+    pub fn clear(_owner: isize) -> Result<()> {
+        *copied() = None;
+        Ok(())
+    }
+}

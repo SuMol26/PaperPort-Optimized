@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **53 faites, 23 en partie, 57 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **63 faites, 21 en partie, 49 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -25,7 +25,7 @@ pour les options absentes de l'édition SE.
 | Grandes icônes, petites icônes, liste simple | ⬜ |  |
 | Tri par date de création | ⬜ |  |
 | Colonnes au choix en mode Détails (résolution, profondeur…) | ⬜ |  |
-| Sélection au cadre à la souris, tout désélectionner | 🟡 | Tout désélectionner ; pas encore le cadre |
+| Sélection au cadre à la souris, tout désélectionner | ✅ |  |
 | Navigateur de pages sur la vignette d'un document de plusieurs pages | ⬜ |  |
 | Actualiser ou enregistrer une vignette | ⬜ |  |
 | Raccourcis clavier personnalisables, et reprise de ceux de PaperPort | ⬜ |  |
@@ -41,13 +41,13 @@ pour les options absentes de l'édition SE.
 | Créer un dossier | ✅ |  |
 | Reprise automatique des dossiers affichés dans PaperPort | ✅ | Même nom, même ordre |
 | Déplacer un document vers un dossier, par glisser-déposer | ✅ |  |
-| Renommer | 🟡 | Sous-dossiers ; le nom affiché d'un dossier de premier niveau vient de PaperPort |
+| Renommer | ✅ | Le nom affiché d'un dossier principal change sans toucher au disque |
 | Couleurs | 🟡 | Celles des sous-dossiers viennent de PaperPort ; 6 couleurs au choix pour ceux de premier niveau, PaperPort en propose 28 |
 | Gestionnaire de dossiers : ajouter, retirer, changer l'ordre | ✅ |  |
-| Copier, déplacer, supprimer un dossier entier | ⬜ |  |
-| Propriétés, partage et sécurité Windows | ⬜ |  |
-| Notes de dossier appliquées aux nouveaux documents | ⬜ |  |
-| Dossier de démarrage au choix | ⬜ |  |
+| Copier, déplacer, supprimer un dossier entier | ✅ | Supprimé, il va à la corbeille de Windows |
+| Propriétés, partage et sécurité Windows | ✅ | La fenêtre de Windows |
+| Notes de dossier appliquées aux nouveaux documents | ✅ | PDF importés ou numérisés |
+| Dossier de démarrage au choix | ✅ |  |
 | Créer des dossiers depuis un fichier texte | ⬜ | Édition Professional |
 | Dossiers et messageries surveillés (DesktopDelivery) | ⬜ | Édition Professional |
 
@@ -62,18 +62,18 @@ pour les options absentes de l'édition SE.
 | Annuler, sur 50 opérations | ✅ |  |
 | Convertir une image en PDF | ✅ |  |
 | Reproduire | 🟡 | L'objet entier ; la page seule passe par « Extraire » |
-| Propriétés | 🟡 | Titre, auteur, sujet, mots-clés d'un PDF ; pas les autres formats ni les propriétés personnalisées |
+| Propriétés | 🟡 | Titre, auteur, sujet, mots-clés et propriétés personnalisées d'un PDF ; pas les autres formats |
 | Aperçu des autres documents (Word, Excel, PowerPoint, LibreOffice, vidéos…) | ✅ | Celui de Windows ou du fichier, sinon une première page approchée |
 | Formats lus | 🟡 | PDF, JPEG, PNG, TIFF, BMP, GIF, WebP ; il manque PCX, DCX et MAX |
-| Rétablir (Ctrl+Y) | ⬜ |  |
-| Copier, couper, coller des documents | 🟡 | Entre dossiers de Liasse ; pas encore avec l'Explorateur |
+| Rétablir (Ctrl+Y) | ✅ |  |
+| Copier, couper, coller des documents | ✅ | Entre dossiers de Liasse, et avec l'Explorateur |
 | Ouvrir avec un programme au choix | ✅ |  |
-| Enregistrer sous : autre format, couleur, résolution, qualité | ⬜ |  |
-| Variantes TIFF : Groupe 4, LZW, plusieurs pages | ⬜ |  |
+| Enregistrer sous : autre format, couleur, résolution, qualité | ✅ | PDF, JPEG, PNG, TIFF, BMP |
+| Variantes TIFF : Groupe 4, LZW, plusieurs pages | 🟡 | LZW et plusieurs pages ; pas le Groupe 4 |
 | Nom automatique des documents importés (date, suffixe) | ⬜ |  |
 | Papier peint Windows | ⬜ |  |
 | Conversion des fichiers MAX | ⬜ | Format fermé, faisabilité à étudier |
-| Vérification des dossiers et des PDF abîmés | ⬜ |  |
+| Vérification des dossiers et des PDF abîmés | ✅ | « Réparer un PDF » |
 
 ## Piles et pages
 

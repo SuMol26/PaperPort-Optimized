@@ -9,13 +9,14 @@ use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{Align, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui, ViewportBuilder, ViewportCommand, ViewportId};
 use egui_phosphor::regular as ph;
+use liasse_core::export::{self, Export};
 use liasse_core::{annot, compose};
 use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
 use liasse_core::index::{Hit, Matching};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
 use liasse_core::pages::{self, Info};
 use liasse_core::retouch::Op;
-use liasse_devices::{PaperPortFolder, paperport};
+use liasse_devices::{PaperPortFolder, paperport, shell};
 
 use crate::command::{Command, DESKTOP_TABS, Entry, MAIN_MENU, Tab, TabSpec, VIEWER_MENU, VIEWER_QUICK, VIEWER_TABS};
 use crate::desktop::Desktop;
@@ -43,7 +44,8 @@ pub struct Done {
 }
 
 enum Message {
-    Done(Result<Done, String>, Option<String>),
+    /// Résultat, puis ce que « Annuler » et « Rétablir » feraient.
+    Done(Result<Done, String>, [Option<String>; 2]),
     /// Réponse, et fenêtre qui l'attendait.
     Picked(ViewportId, Picked),
     PaperPort(Vec<PaperPortFolder>),
@@ -94,14 +96,11 @@ enum Picked {
     Insert(PathBuf, usize, PathBuf),
     CopyTo(Vec<PathBuf>, PathBuf),
     MoveTo(Vec<PathBuf>, PathBuf),
+    SaveAs(Vec<PathBuf>, Export, PathBuf),
+    /// Propriétés ajoutées au document, pour la fenêtre « Propriétés ».
+    Custom(Vec<(String, String)>),
     /// Page réduite, pour l'aperçu des réglages.
     Sample(image::RgbImage),
-}
-
-/// Documents copiés ou coupés, à coller dans un autre dossier.
-struct Clipboard {
-    paths: Vec<PathBuf>,
-    cut: bool,
 }
 
 struct Toast {
@@ -156,6 +155,9 @@ pub struct App {
     pub tab: Tab,
     history: Arc<Mutex<History>>,
     undo_label: Option<String>,
+    redo_label: Option<String>,
+    /// Ctrl+V dans cette fenêtre : egui ne l'annonce que pour du texte.
+    pub pasted: Option<ViewportId>,
     pub busy: Option<String>,
     /// Fenêtre d'où vient l'opération en cours.
     owner: ViewportId,
@@ -167,7 +169,6 @@ pub struct App {
     pub update: crate::update::State,
     icon: Arc<egui::IconData>,
     toasts: Vec<Toast>,
-    clipboard: Option<Clipboard>,
     /// PDF fait des pages copiées.
     copied_pages: Option<Arc<Vec<u8>>>,
     indexing: usize,
@@ -233,6 +234,8 @@ impl App {
             tab: Tab::Desktop,
             history: Arc::new(Mutex::new(history)),
             undo_label: None,
+            redo_label: None,
+            pasted: None,
             busy: None,
             owner: ViewportId::ROOT,
             inbox,
@@ -243,7 +246,6 @@ impl App {
             update: Default::default(),
             icon: Arc::new(app_icon()),
             toasts: Vec::new(),
-            clipboard: None,
             copied_pages: None,
             indexing: 0,
             reading: (0, true),
@@ -253,8 +255,9 @@ impl App {
         };
         app.apply_theme(ctx);
         ctx.set_zoom_factor(app.settings.interface_scale.clamp(SCALES[0], SCALES[SCALES.len() - 1]));
-        if let Some(root) = app.settings.roots.first() {
-            app.go_to(root.path.clone());
+        let start = app.settings.start_folder.clone().filter(|p| p.is_dir());
+        if let Some(folder) = start.or_else(|| Some(app.settings.roots.first()?.path.clone())) {
+            app.go_to(folder);
         }
         app.engine.sync(app.settings.root_paths());
         if app.settings.look_for_updates && cfg!(not(debug_assertions)) {
@@ -380,7 +383,8 @@ impl App {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut history)))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("l'opération a échoué")))
                 .map_err(|e| format!("{e:#}"));
-            post.send(Message::Done(result, history.undo_label().map(str::to_owned)));
+            let labels = [history.undo_label(), history.redo_label()].map(|l| l.map(str::to_owned));
+            post.send(Message::Done(result, labels));
         });
     }
 
@@ -427,12 +431,17 @@ impl App {
             FolderBack => self.viewer.is_none() && self.desktop.can_go_back(),
             Explorer => self.desktop.folder.is_some(),
             Copy | Cut | CopyTo | MoveTo => self.viewer.is_none() && !targets.is_empty(),
-            Paste => self.viewer.is_none() && self.clipboard.is_some() && self.desktop.folder.is_some(),
+            Paste => self.viewer.is_none() && self.desktop.folder.is_some() && shell::has_files(),
             SelectNone => self.viewer.is_none() && !targets.is_empty(),
             PreviousItem | NextItem => {
                 self.viewer.as_ref().is_some_and(|v| self.desktop.neighbour(&v.path, command == NextItem).is_some())
             }
             Undo => self.undo_label.is_some() && self.busy.is_none(),
+            Redo => self.redo_label.is_some() && self.busy.is_none(),
+            SaveAs => settled && !targets.is_empty() && kinds.iter().all(|k| k.viewable()),
+            Repair => settled && one_pdf,
+            WindowsProperties => one || (self.viewer.is_none() && targets.is_empty() && self.desktop.folder.is_some()),
+            FolderNotes => self.viewer.is_none() && self.desktop.folder.is_some(),
             SelectAll => self.viewer.is_none(),
             Find => true,
             Open => one && self.viewer.is_none(),
@@ -514,12 +523,13 @@ impl App {
             AddRoot => self.pick(|| {
                 rfd::FileDialog::new().set_title("Ajouter un dossier").pick_folder().map(Picked::Root)
             }),
-            Undo => {
+            Undo | Redo => {
                 let open: Vec<_> = self.viewers().map(|v| v.path.clone()).collect();
-                self.run("Annulation", open, |history| {
-                    let label = history.undo()?;
+                let (name, past) = if command == Undo { ("Annulation", "Annulé") } else { ("Rétablissement", "Rétabli") };
+                self.run(name, open, move |history| {
+                    let label = if command == Undo { history.undo()? } else { history.redo()? };
                     Ok(Done {
-                        message: label.map(|l| format!("Annulé : {l}")),
+                        message: label.map(|l| format!("{past} : {l}")),
                         pages_changed: true,
                         ..Default::default()
                     })
@@ -543,23 +553,11 @@ impl App {
                 }
             }
             Copy | Cut => {
-                // Le texte permet aussi à Windows de signaler Ctrl+V ici.
-                ctx.copy_text(paths_text(&targets));
-                self.toast(
-                    if command == Copy { "Copié. Ouvrez un dossier, puis « Coller »." } else { "Coupé. Ouvrez un dossier, puis « Coller »." },
-                    false,
-                );
-                self.clipboard = Some(Clipboard { paths: targets, cut: command == Cut });
+                self.copy_files(targets, command == Cut);
             }
             Paste => {
-                let Some(folder) = self.desktop.folder.clone() else { return };
-                match self.clipboard.take() {
-                    Some(Clipboard { paths, cut: true }) => self.move_items(paths, folder),
-                    Some(copied) => {
-                        self.import(copied.paths.clone(), folder);
-                        self.clipboard = Some(copied);
-                    }
-                    None => {}
+                if let Some(folder) = self.desktop.folder.clone() {
+                    self.paste_files(folder);
                 }
             }
             SelectNone => self.desktop.select_none(),
@@ -634,7 +632,24 @@ impl App {
                 let path = targets[0].clone();
                 if let Ok(stamp) = Stamp::of(&path) {
                     self.engine.open(path.clone(), stamp, None);
-                    self.dialog = Some(Dialog::Properties { path, info: None });
+                    self.dialog = Some(Dialog::Properties { path: path.clone(), info: None, custom: None });
+                    self.pick(move || Some(Picked::Custom(pages::custom_info(&path).ok()?)));
+                }
+            }
+            SaveAs => {
+                let export = Export { format: export::Format::of(&targets[0]), ..Default::default() };
+                self.dialog = Some(Dialog::SaveAs { paths: targets, export });
+            }
+            Repair => self.repair(targets[0].clone()),
+            WindowsProperties => {
+                let path = targets.first().or(self.desktop.folder.as_ref()).cloned();
+                if let Some(path) = path {
+                    self.windows_properties(&path);
+                }
+            }
+            FolderNotes => {
+                if let Some(folder) = self.desktop.folder.clone() {
+                    self.open_notes(folder);
                 }
             }
             Duplicate => self.run("Copie", vec![], move |history| {
@@ -976,16 +991,146 @@ impl App {
     }
 
     pub fn import(&mut self, paths: Vec<PathBuf>, folder: PathBuf) {
-        let (files, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_file());
-        if !others.is_empty() {
-            self.toast("Pour un dossier entier, utilisez « Ajouter un dossier ».", true);
-        }
-        if files.is_empty() {
-            return;
-        }
+        let notes = self.settings.notes_for(&folder).cloned();
         self.run("Importation", vec![], move |history| {
-            let select = history.import(&files, &folder)?;
+            let select = history.import_with(&paths, &folder, |path| {
+                let notes = notes.as_ref().filter(|_| Kind::of(path) == Kind::Pdf)?;
+                // Un PDF protégé ou abîmé est copié tel quel.
+                pages::complete_info(&std::fs::read(path).ok()?, notes).ok()
+            })?;
             Ok(Done { select, ..Default::default() })
+        });
+    }
+
+    /// Copie ou coupe des fichiers et des dossiers, pour ici ou pour l'Explorateur.
+    pub fn copy_files(&mut self, paths: Vec<PathBuf>, cut: bool) {
+        match shell::copy_files(&paths, cut, self.handle) {
+            Ok(()) => {
+                let done = if cut { "Coupé" } else { "Copié" };
+                self.toast(format!("{done}. Ouvrez un dossier, ici ou dans l'Explorateur, puis « Coller »."), false);
+            }
+            Err(e) => self.toast(format!("{e:#}"), true),
+        }
+    }
+
+    pub fn paste_files(&mut self, folder: PathBuf) {
+        match shell::files(self.handle) {
+            Ok((paths, true)) => {
+                self.move_items(paths, folder);
+                let _ = shell::clear(self.handle);
+            }
+            Ok((paths, false)) => self.import(paths, folder),
+            Err(e) => self.toast(format!("{e:#}"), true),
+        }
+    }
+
+    pub fn windows_properties(&mut self, path: &Path) {
+        if let Err(e) = shell::properties(path) {
+            self.toast(format!("{e:#}"), true);
+        }
+    }
+
+    pub fn open_notes(&mut self, folder: PathBuf) {
+        let info = self.settings.notes_for(&folder).cloned().unwrap_or_default();
+        self.dialog = Some(Dialog::FolderNotes { folder, info });
+    }
+
+    pub fn delete_folder(&mut self, path: PathBuf) {
+        // La surveillance du dossier affiché empêcherait Windows de le retirer.
+        if let (Some(shown), Some(parent)) = (&self.desktop.folder, path.parent())
+            && shown.starts_with(&path)
+        {
+            self.go_to(parent.to_path_buf());
+        }
+        self.settings.notes.retain(|(folder, _)| !folder.starts_with(&path));
+        let touched: Vec<_> = self.viewers().map(|v| v.path.clone()).filter(|p| p.starts_with(&path)).collect();
+        self.run("Suppression", touched, move |history| {
+            history.delete_folder(&path)?;
+            Ok(Done { message: Some("Dossier mis à la corbeille.".into()), ..Default::default() })
+        });
+    }
+
+    fn repair(&mut self, path: PathBuf) {
+        let engine = self.engine.clone();
+        self.run("Réparation", vec![path.clone()], move |history| {
+            let sound = pages::intact(&std::fs::read(&path)?) && pages::open(&path).is_ok() && engine.check(&path).is_ok();
+            engine.release(&path);
+            if sound {
+                return Ok(Done { message: Some("Ce PDF est en bon état : rien à réparer.".into()), ..Default::default() });
+            }
+            let bytes = engine.repaired(&path);
+            engine.release(&path);
+            history.replace("Réparer", &path, &bytes?)?;
+            Ok(Done { select: vec![path], message: Some("PDF réparé.".into()), pages_changed: true, ..Default::default() })
+        });
+    }
+
+    /// Demande où enregistrer, avant `save_as`.
+    pub fn choose_place(&mut self, paths: Vec<PathBuf>, export: Export) {
+        self.pick(move || {
+            let first = &paths[0];
+            let extension = export.format.extension();
+            let start = first.parent().unwrap_or(Path::new("."));
+            let place = if let [only] = paths.as_slice() {
+                let stem = only.file_stem().unwrap_or_default().to_string_lossy();
+                let place = rfd::FileDialog::new()
+                    .set_title("Enregistrer sous")
+                    .set_directory(start)
+                    .set_file_name(format!("{stem} - copie.{extension}"))
+                    .add_filter(extension.to_uppercase(), &[extension])
+                    .save_file()?;
+                if place.extension().is_some() { place } else { place.with_extension(extension) }
+            } else {
+                rfd::FileDialog::new().set_title("Enregistrer dans un dossier").set_directory(start).pick_folder()?
+            };
+            Some(Picked::SaveAs(paths, export, place))
+        });
+    }
+
+    /// `place` est le fichier à écrire pour un seul document, sinon le dossier où les mettre.
+    pub fn save_as(&mut self, paths: Vec<PathBuf>, export: Export, place: PathBuf) {
+        let engine = self.engine.clone();
+        self.run("Enregistrement", vec![place.clone()], move |history| {
+            let extension = export.format.extension();
+            let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+            for path in &paths {
+                let stamp = Stamp::of(path)?;
+                let stem = if paths.len() == 1 { place.file_stem() } else { path.file_stem() };
+                let stem = stem.unwrap_or_default().to_string_lossy().into_owned();
+                let contents = if export.format == export::Format::Pdf && export.ink == export::Ink::Same {
+                    // Rien à redessiner : le texte reste du texte.
+                    vec![if Kind::of(path) == Kind::Pdf { std::fs::read(path)? } else { pages::image_to_pdf(path)? }]
+                } else {
+                    let sizes = engine.sizes(path, stamp)?;
+                    export::export(sizes.len(), export, |page| {
+                        let width = match Kind::of(path) {
+                            Kind::Image => u32::MAX,
+                            _ => (sizes[page][0] / 72.0 * export.resolution as f32).round().max(1.0) as u32,
+                        };
+                        engine.render(path, stamp, page, width)
+                    })?
+                };
+                let several = contents.len() > 1;
+                for (i, bytes) in contents.into_iter().enumerate() {
+                    let to = if paths.len() == 1 && !several {
+                        place.clone()
+                    } else {
+                        let folder = if paths.len() == 1 { place.parent().unwrap_or(Path::new(".")) } else { &place };
+                        let stem = if several { format!("{stem} - page {}", i + 1) } else { stem.clone() };
+                        // Deux documents de dossiers différents peuvent avoir le même nom.
+                        let taken = |p: &PathBuf| p.exists() || files.iter().any(|(other, _)| other == p);
+                        let name = |n: usize| if n == 1 { format!("{stem}.{extension}") } else { format!("{stem} ({n}).{extension}") };
+                        (1..).map(|n| folder.join(name(n))).find(|p| !taken(p)).unwrap()
+                    };
+                    files.push((to, bytes));
+                }
+            }
+            history.write("Enregistrer sous", &files)?;
+            let message = match files.as_slice() {
+                [(only, _)] => format!("Enregistré : {}", library::name_of(only)),
+                _ => format!("{} fichiers enregistrés.", files.len()),
+            };
+            Ok(Done { select: files.into_iter().map(|(p, _)| p).collect(), message: Some(message), ..Default::default() })
         });
     }
 
@@ -1159,7 +1304,7 @@ impl App {
                     if let Event::Opened { path, result, .. } = &other {
                         let mut refused = false;
                         for dialog in std::iter::once(&mut self.dialog).chain(self.windows.iter_mut().map(|w| &mut w.dialog)) {
-                            let Some(Dialog::Properties { path: wanted, info: info @ None }) = dialog else { continue };
+                            let Some(Dialog::Properties { path: wanted, info: info @ None, .. }) = dialog else { continue };
                             if path != wanted {
                                 continue;
                             }
@@ -1199,10 +1344,10 @@ impl App {
         while let Ok(message) = self.inbox.try_recv() {
             news = true;
             match message {
-                Message::Done(result, undo) => {
+                Message::Done(result, labels) => {
                     // Les messages vont à la fenêtre qui a demandé l'opération.
                     self.active = self.owner;
-                    self.finish(result, undo);
+                    self.finish(result, labels);
                 }
                 Message::Picked(window, picked) => {
                     self.active = window;
@@ -1213,6 +1358,14 @@ impl App {
                             let window = self.windows.iter_mut().find(|w| w.id == window);
                             if let Some(Dialog::Adjust(adjusting)) = window.and_then(|w| w.dialog.as_mut()) {
                                 adjusting.sample = Some(image);
+                            }
+                        }
+                        Picked::SaveAs(paths, export, place) => self.save_as(paths, export, place),
+                        Picked::Custom(found) => {
+                            let window = self.windows.iter_mut().find(|w| w.id == window);
+                            let dialog = window.map_or(&mut self.dialog, |w| &mut w.dialog);
+                            if let Some(Dialog::Properties { custom, .. }) = dialog {
+                                *custom = Some(found);
                             }
                         }
                         Picked::Root(path) => self.add_root(path),
@@ -1244,9 +1397,9 @@ impl App {
         }
     }
 
-    fn finish(&mut self, result: Result<Done, String>, undo: Option<String>) {
+    fn finish(&mut self, result: Result<Done, String>, labels: [Option<String>; 2]) {
         self.busy = None;
-        self.undo_label = undo;
+        [self.undo_label, self.redo_label] = labels;
         let mut done = match result {
             Ok(done) => done,
             Err(e) => {
@@ -1269,6 +1422,12 @@ impl App {
             self.desktop.select_later(std::mem::take(&mut done.select));
         }
         for (from, to) in &done.moved {
+            for (folder, _) in &mut self.settings.notes {
+                *folder = relocated(folder, from, to).unwrap_or_else(|| std::mem::take(folder));
+            }
+            if let Some(start) = self.settings.start_folder.as_ref().and_then(|f| relocated(f, from, to)) {
+                self.settings.start_folder = Some(start);
+            }
             // Un dossier affiché, ou l'un de ses parents, a pu être renommé.
             if let Some(folder) = self.desktop.folder.as_ref().and_then(|f| relocated(f, from, to)) {
                 self.go_to(folder);
@@ -1343,6 +1502,7 @@ impl App {
 
     /// Ctrl+C, X et V : egui les annonce comme des évènements, pas comme des touches.
     fn clipboard_keys(&mut self, ctx: &Context) {
+        let pasted = self.pasted.take_if(|w| *w == self.active).is_some();
         if self.dialog.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -1354,14 +1514,12 @@ impl App {
                 egui::Event::Cut if document => None,
                 egui::Event::Copy => Some(Command::Copy),
                 egui::Event::Cut => Some(Command::Cut),
-                // Un autre texte copié depuis : ce Ctrl+V n'est pas pour nos documents.
-                egui::Event::Paste(text) => {
-                    self.clipboard.as_ref().filter(|c| paths_text(&c.paths) == *text).map(|_| Command::Paste)
-                }
+                egui::Event::Paste(_) => Some(Command::Paste),
                 _ => None,
             })
         });
-        if let Some(command) = command {
+        let pasted = pasted.then_some(if document { Command::PastePages } else { Command::Paste });
+        if let Some(command) = command.or(pasted) {
             self.execute(ctx, command);
         }
     }
@@ -1395,9 +1553,12 @@ impl App {
             };
             for command in quick {
                 let mut response = quick_button(ui, command, self.enabled(command));
-                if command == Command::Undo
-                    && let Some(label) = &self.undo_label
-                {
+                let past = match command {
+                    Command::Undo => &self.undo_label,
+                    Command::Redo => &self.redo_label,
+                    _ => &None,
+                };
+                if let Some(label) = past {
                     response = response.on_hover_text(label);
                 }
                 if response.clicked() {
@@ -1792,10 +1953,6 @@ fn path_of(event: &Event) -> Option<&Path> {
 fn relocated(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     let rest = path.strip_prefix(from).ok()?;
     Some(if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
-}
-
-fn paths_text(paths: &[PathBuf]) -> String {
-    paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")
 }
 
 /// Les sauvegardes d'une session interrompue restent une semaine.

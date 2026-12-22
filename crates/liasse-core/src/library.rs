@@ -283,16 +283,49 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     result.with_context(|| format!("écriture de {}", path.display()))
 }
 
+/// Un fichier rétabli retrouve sa date : c'est la même version, pour les vignettes et l'index.
+fn copy_date(from: &Path, to: &Path) {
+    if let Ok(date) = fs::metadata(from).and_then(|m| m.modified())
+        && let Ok(file) = fs::File::options().write(true).open(to)
+    {
+        let _ = file.set_modified(date);
+    }
+}
+
 fn move_file(from: &Path, to: &Path) -> Result<()> {
     if fs::rename(from, to).is_ok() {
         return Ok(());
     }
     // Autre volume : copier, puis supprimer l'original seulement si la copie est entière.
     if from.is_dir() {
-        bail!("Impossible de déplacer ce dossier vers un autre disque.");
+        copy_tree(from, to)?;
+        return fs::remove_dir_all(from).with_context(|| format!("suppression de {}", from.display()));
     }
     fs::copy(from, to).with_context(|| format!("copie vers {}", to.display()))?;
     fs::remove_file(from).with_context(|| format!("suppression de {}", from.display()))
+}
+
+/// Copie un dossier et tout ce qu'il contient. Une copie incomplète est retirée.
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fn copy(from: &Path, to: &Path) -> Result<()> {
+        fs::create_dir(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy(&entry.path(), &target)?;
+            } else {
+                fs::copy(entry.path(), target).with_context(|| format!("copie de {}", entry.path().display()))?;
+            }
+        }
+        Ok(())
+    }
+    if to.starts_with(from) {
+        bail!("Un dossier ne peut pas être copié dans lui-même.");
+    }
+    copy(from, to).inspect_err(|_| {
+        let _ = fs::remove_dir_all(to);
+    })
 }
 
 enum Undo {
@@ -301,6 +334,9 @@ enum Undo {
     /// Le fichier a été créé par l'opération, avec cette empreinte.
     Remove { path: PathBuf, stamp: Stamp },
     RemoveFolder(PathBuf),
+    CreateFolder(PathBuf),
+    /// Dossier copié en entier par l'opération.
+    RemoveTree(PathBuf),
     MoveBack { from: PathBuf, to: PathBuf },
 }
 
@@ -313,6 +349,7 @@ struct Entry {
 pub struct History {
     backups: PathBuf,
     entries: Vec<Entry>,
+    undone: Vec<Entry>,
     counter: u64,
     use_trash: bool,
 }
@@ -326,7 +363,7 @@ impl History {
             let _ = fs::remove_dir_all(&backups);
         }
         fs::create_dir_all(&backups)?;
-        Ok(Self { backups, entries: Vec::new(), counter: 0, use_trash: true })
+        Ok(Self { backups, entries: Vec::new(), undone: Vec::new(), counter: 0, use_trash: true })
     }
 
     /// Supprime sans corbeille. Pour les tests et les systèmes qui n'en ont pas.
@@ -339,10 +376,15 @@ impl History {
         self.entries.last().map(|e| e.label.as_str())
     }
 
+    pub fn redo_label(&self) -> Option<&str> {
+        self.undone.last().map(|e| e.label.as_str())
+    }
+
     fn push(&mut self, label: impl Into<String>, steps: Vec<Undo>) {
         if steps.is_empty() {
             return;
         }
+        self.drop_undone();
         self.entries.push(Entry { label: label.into(), steps });
         if self.entries.len() > MAX_ENTRIES {
             for step in self.entries.remove(0).steps {
@@ -353,10 +395,20 @@ impl History {
         }
     }
 
+    /// Une nouvelle opération rend impossible de refaire celles qui étaient annulées.
+    fn drop_undone(&mut self) {
+        for step in std::mem::take(&mut self.undone).into_iter().flat_map(|e| e.steps) {
+            if let Undo::Restore { backup, .. } = step {
+                let _ = fs::remove_file(backup);
+            }
+        }
+    }
+
     fn backup(&mut self, path: &Path) -> Result<Undo> {
         self.counter += 1;
         let backup = self.backups.join(format!("{:06}", self.counter));
         fs::copy(path, &backup).with_context(|| format!("sauvegarde de {}", path.display()))?;
+        copy_date(path, &backup);
         Ok(Undo::Restore { path: path.to_path_buf(), backup })
     }
 
@@ -393,34 +445,68 @@ impl History {
 
     /// Annule la dernière opération et renvoie son nom.
     pub fn undo(&mut self) -> Result<Option<String>> {
-        let Some(entry) = self.entries.pop() else {
-            return Ok(None);
-        };
+        let Some(entry) = self.entries.pop() else { return Ok(None) };
+        let label = entry.label.clone();
+        let back = self.revert(entry)?;
+        self.undone.push(back);
+        Ok(Some(label))
+    }
+
+    /// Refait la dernière opération annulée.
+    pub fn redo(&mut self) -> Result<Option<String>> {
+        let Some(entry) = self.undone.pop() else { return Ok(None) };
+        let label = entry.label.clone();
+        let back = self.revert(entry)?;
+        self.entries.push(back);
+        Ok(Some(label))
+    }
+
+    /// Défait chaque étape, de la dernière à la première. Rend de quoi faire l'inverse.
+    fn revert(&mut self, entry: Entry) -> Result<Entry> {
+        let mut steps = Vec::new();
         for step in entry.steps.into_iter().rev() {
             match step {
                 Undo::Restore { path, backup } => {
+                    let present = if path.exists() { Some(self.backup(&path)?) } else { None };
                     write_atomic(&path, &fs::read(&backup)?)?;
+                    copy_date(&backup, &path);
                     let _ = fs::remove_file(backup);
+                    steps.push(match present {
+                        Some(present) => present,
+                        None => Undo::Remove { stamp: Stamp::of(&path)?, path },
+                    });
                 }
                 Undo::Remove { path, stamp } => {
                     // Modifié depuis par un autre programme : on n'y touche pas.
                     if Stamp::of(&path).is_ok_and(|now| now == stamp) {
+                        let backup = self.backup(&path)?;
                         self.discard(&path)?;
+                        steps.push(backup);
                     }
                 }
                 Undo::RemoveFolder(path) => {
                     // Échoue si le dossier n'est plus vide, et c'est voulu.
-                    let _ = fs::remove_dir(path);
+                    if fs::remove_dir(&path).is_ok() {
+                        steps.push(Undo::CreateFolder(path));
+                    }
+                }
+                Undo::CreateFolder(path) => {
+                    fs::create_dir(&path)?;
+                    steps.push(Undo::RemoveFolder(path));
+                }
+                Undo::RemoveTree(path) => {
+                    if self.use_trash { trash::delete(&path)? } else { fs::remove_dir_all(&path)? }
                 }
                 Undo::MoveBack { from, to } => {
                     if to.symlink_metadata().is_ok() {
                         bail!("« {} » existe de nouveau : annulation impossible.", name_of(&to));
                     }
                     move_file(&from, &to)?;
+                    steps.push(Undo::MoveBack { from: to, to: from });
                 }
             }
         }
-        Ok(Some(entry.label))
+        Ok(Entry { label: entry.label, steps })
     }
 
     pub fn create_folder(&mut self, parent: &Path, name: &str) -> Result<PathBuf> {
@@ -466,6 +552,10 @@ impl History {
             if path.parent() == Some(folder) {
                 continue;
             }
+            if folder.starts_with(path) {
+                failure = Some(anyhow::anyhow!("Un dossier ne peut pas être déplacé dans lui-même."));
+                break;
+            }
             let target = free_path_like(folder, path);
             if let Err(e) = move_file(path, &target) {
                 failure = Some(e);
@@ -480,11 +570,34 @@ impl History {
 
     /// Copie des fichiers venus d'ailleurs ; les originaux ne bougent pas.
     pub fn import(&mut self, paths: &[PathBuf], folder: &Path) -> Result<Vec<PathBuf>> {
+        self.import_with(paths, folder, |_| None)
+    }
+
+    /// `prepare` donne le contenu à écrire quand il diffère de l'original.
+    pub fn import_with(
+        &mut self,
+        paths: &[PathBuf],
+        folder: &Path,
+        prepare: impl Fn(&Path) -> Option<Vec<u8>>,
+    ) -> Result<Vec<PathBuf>> {
         let (mut steps, mut targets, mut failure) = (Vec::new(), Vec::new(), None);
         for path in paths {
             let target = free_path_like(folder, path);
-            if let Err(e) = fs::copy(path, &target) {
-                failure = Some(anyhow::Error::new(e).context(format!("copie de {}", path.display())));
+            if path.is_dir() {
+                if let Err(e) = copy_tree(path, &target) {
+                    failure = Some(e);
+                    break;
+                }
+                steps.push(Undo::RemoveTree(target.clone()));
+                targets.push(target);
+                continue;
+            }
+            let copied = match prepare(path) {
+                Some(bytes) => write_atomic(&target, &bytes),
+                None => fs::copy(path, &target).map(drop).map_err(Into::into),
+            };
+            if let Err(e) = copied {
+                failure = Some(e.context(format!("copie de {}", path.display())));
                 break;
             }
             steps.push(Undo::Remove { stamp: Stamp::of(&target)?, path: target.clone() });
@@ -498,6 +611,32 @@ impl History {
         let mut steps = Vec::new();
         let result = self.discard_all(paths, &mut steps);
         self.push(plural("Supprimer", steps.len()), steps);
+        result
+    }
+
+    /// Met un dossier entier à la corbeille. Il se retrouve par la corbeille de Windows, pas
+    /// par « Annuler » : le garder ici en double pourrait remplir le disque.
+    pub fn delete_folder(&mut self, path: &Path) -> Result<()> {
+        if self.use_trash {
+            trash::delete(path).with_context(|| format!("mise à la corbeille de {}", path.display()))
+        } else {
+            Ok(fs::remove_dir_all(path)?)
+        }
+    }
+
+    /// Écrit des fichiers à ces emplacements, choisis par la personne.
+    pub fn write(&mut self, label: &str, files: &[(PathBuf, Vec<u8>)]) -> Result<()> {
+        let mut steps = Vec::new();
+        let result = files.iter().try_for_each(|(path, bytes)| {
+            let old = if path.exists() { Some(self.backup(path)?) } else { None };
+            write_atomic(path, bytes)?;
+            steps.push(match old {
+                Some(old) => old,
+                None => Undo::Remove { path: path.clone(), stamp: Stamp::of(path)? },
+            });
+            Ok(())
+        });
+        self.push(label, steps);
         result
     }
 
@@ -664,5 +803,52 @@ mod tests {
         assert_eq!(paperport_color(dir.path()), Some([200, 255, 150]));
         // Ses fichiers de service ne sont pas des documents.
         assert!(list_items(dir.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_was_undone_can_be_done_again() {
+        let (dir, mut history) = setup();
+        let (a, sub) = (dir.path().join("a.pdf"), dir.path().join("sous"));
+        fs::write(&a, "1").unwrap();
+        history.replace("Tourner", &a, b"2").unwrap();
+        history.create_folder(dir.path(), "sous").unwrap();
+        let moved = history.move_to(std::slice::from_ref(&a), &sub).unwrap().remove(0);
+        history.delete(std::slice::from_ref(&moved)).unwrap();
+        for _ in 0..2 {
+            for _ in 0..4 {
+                history.undo().unwrap().unwrap();
+            }
+            assert_eq!((fs::read_to_string(&a).unwrap().as_str(), sub.exists()), ("1", false));
+            assert_eq!(history.redo_label(), Some("Tourner"));
+            for _ in 0..3 {
+                history.redo().unwrap().unwrap();
+            }
+            assert_eq!(fs::read_to_string(&moved).unwrap(), "2");
+            history.redo().unwrap().unwrap();
+            assert!(!moved.exists() && history.redo().unwrap().is_none());
+        }
+        history.undo().unwrap();
+        history.replace("Tourner", &moved, b"3").unwrap();
+        assert_eq!(history.redo_label(), None);
+    }
+
+    #[test]
+    fn whole_folders_are_copied_and_moved() {
+        let (dir, mut history) = setup();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        fs::create_dir_all(a.join("profond")).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(a.join("profond/x.pdf"), "x").unwrap();
+        history.import(std::slice::from_ref(&a), &b).unwrap();
+        assert!(b.join("a/profond/x.pdf").exists() && a.exists());
+        history.undo().unwrap();
+        assert!(!b.join("a").exists());
+        assert!(history.move_to(std::slice::from_ref(&a), &a.join("profond")).is_err());
+        assert!(history.import(std::slice::from_ref(&a), &a.join("profond")).is_err());
+        history.move_to(std::slice::from_ref(&a), &b).unwrap();
+        assert!(!a.exists() && b.join("a/profond/x.pdf").exists());
+        history.undo().unwrap();
+        history.delete_folder(&a).unwrap();
+        assert!(!a.exists());
     }
 }
