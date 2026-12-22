@@ -12,6 +12,7 @@ use egui::{
 use egui_phosphor::regular as ph;
 use liasse_core::annot::{self, Annotation, Edit, Map, Shape, Style};
 use liasse_core::engine::{DocInfo, Event, OpenError, PageData, PageKey, Target, ThumbKey};
+use liasse_core::forms::{Field, FieldKind, Value};
 use liasse_core::geom::{self, PageGeom};
 use liasse_core::index::Rules;
 use liasse_core::library::{Kind, Stamp, name_of};
@@ -110,6 +111,16 @@ struct Gesture {
     moving: Option<(usize, Option<[bool; 2]>)>,
 }
 
+/// Champ de formulaire en cours de saisie.
+struct Typing {
+    page: usize,
+    index: usize,
+    text: String,
+    before: String,
+    /// Dessiné à cette image : un champ sorti de l'écran est terminé.
+    seen: bool,
+}
+
 /// Pages en cours de glissement dans le volet.
 struct DraggedPages(Vec<usize>);
 
@@ -130,6 +141,9 @@ pub struct Viewer {
     pub edits: Vec<(usize, Edit)>,
     /// Annotations posées, dessinées par l'interface en attendant le nouveau rendu.
     pub pending: Vec<(usize, Annotation)>,
+    /// Champs remplis, montrés par l'interface en attendant le nouveau rendu.
+    pub filled: Vec<(usize, usize, Value)>,
+    typing: Option<Typing>,
     find: Find,
     pub hide_notes: bool,
     /// Les signets à la place des pages, dans le volet.
@@ -172,6 +186,8 @@ impl Viewer {
             selected_annotation: None,
             edits: Vec::new(),
             pending: Vec::new(),
+            filled: Vec::new(),
+            typing: None,
             find: Find::default(),
             hide_notes: false,
             show_marks: false,
@@ -229,6 +245,8 @@ impl Viewer {
         if pages_changed {
             self.pages.clear();
             self.pending.clear();
+            self.filled.clear();
+            self.typing = None;
             self.find.sent.clear();
         }
     }
@@ -321,6 +339,7 @@ impl Viewer {
                 });
                 if self.edits.is_empty() {
                     self.pending.retain(|(page, _)| *page != key.page);
+                    self.filled.retain(|(page, ..)| *page != key.page);
                 }
                 self.pages.insert(key.page, PageView { key, texture, data });
             }
@@ -723,6 +742,11 @@ impl Viewer {
             let near = first.saturating_sub(2)..last + 2;
             self.pages.retain(|page, _| near.contains(page));
         });
+        match &mut self.typing {
+            Some(typing) if !typing.seen => self.end_typing(),
+            Some(typing) => typing.seen = false,
+            None => {}
+        }
         self.offset = output.state.clamped_offset();
         self.lowest = (output.content_size.y - output.inner_rect.height()).max(0.0);
         wanted
@@ -789,9 +813,141 @@ impl Viewer {
                 paint_annotation(&painter, annotation, &geom, rect, scale);
             }
             self.annotate(ui, app, page, rect, scale, geom);
+            if self.tool == Tool::Hand {
+                self.fields(ui, page, rect, scale, geom);
+            }
         } else {
             let response = ui.interact(rect, ui.scope_id().with(("page", page)), Sense::drag());
             self.pan(ui, &response);
+        }
+    }
+
+    fn fill(&mut self, page: usize, index: usize, value: Value) {
+        self.filled.retain(|(p, i, _)| (*p, *i) != (page, index));
+        self.filled.push((page, index, value.clone()));
+        self.edits.push((page, Edit::Fill { index, value }));
+    }
+
+    /// Garde ce qui a été écrit dans le champ en cours.
+    pub fn end_typing(&mut self) {
+        if let Some(typing) = self.typing.take().filter(|t| t.text != t.before) {
+            self.fill(typing.page, typing.index, Value::Text(typing.text));
+        }
+    }
+
+    /// Champs d'un formulaire : teintés, et remplis sur place.
+    fn fields(&mut self, ui: &mut Ui, page: usize, rect: Rect, scale: f32, geom: PageGeom) {
+        let State::Ready(doc) = &self.state else { return };
+        let fields: Vec<Field> = doc.fields.iter().filter(|f| f.page == page && !f.locked).cloned().collect();
+        let ink = Color32::from_rgb(0x10, 0x20, 0x60);
+        for mut field in fields {
+            let r = geom.rect_to_view(field.rect);
+            let area = Rect::from_min_max(rect.lerp_inside(vec2(r.x0, r.y0)), rect.lerp_inside(vec2(r.x1, r.y1)));
+            let id = ui.scope_id().with(("champ", page, field.index));
+            let waiting = self.filled.iter().find(|(p, i, _)| (*p, *i) == (page, field.index)).map(|(.., v)| v.clone());
+            match &waiting {
+                Some(Value::Text(text)) => field.value.clone_from(text),
+                Some(Value::On(on)) => field.on = *on,
+                None => {}
+            }
+            let lines = matches!(field.kind, FieldKind::Text { lines: true, .. });
+            let size = if lines { 12.0 * scale } else { (area.height() * 0.62).min(16.0 * scale) }.max(8.0);
+
+            if let Some(typing) = self.typing.as_mut().filter(|t| (t.page, t.index) == (page, field.index)) {
+                typing.seen = true;
+                let edit = if lines { egui::TextEdit::multiline(&mut typing.text) } else { egui::TextEdit::singleline(&mut typing.text) };
+                let (max, secret) = match field.kind {
+                    FieldKind::Text { max, secret, .. } => (max, secret),
+                    _ => (None, false),
+                };
+                let edit = edit
+                    .id(id)
+                    .font(FontId::proportional(size))
+                    .text_color(Color32::BLACK)
+                    .background_color(Color32::WHITE)
+                    .margin(Margin::symmetric(3, 0))
+                    .align(if lines { Align2::LEFT_TOP } else { Align2::LEFT_CENTER })
+                    .password(secret)
+                    .char_limit(max.unwrap_or(usize::MAX));
+                let edit = ui.put(area, edit);
+                edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &field.label));
+                if edit.lost_focus() {
+                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                        self.typing = None;
+                    }
+                    self.end_typing();
+                }
+                continue;
+            }
+
+            let response = ui.interact(area, id, Sense::click());
+            let role = match field.kind {
+                FieldKind::Text { .. } => egui::Role::TextInput,
+                FieldKind::Check => egui::Role::CheckBox,
+                FieldKind::Radio => egui::Role::RadioButton,
+                FieldKind::List { .. } => egui::Role::ComboBox,
+            };
+            response.widget_info(|| egui::WidgetInfo::labeled(role, true, &field.label));
+            let tint = Color32::from_rgba_unmultiplied(0x4A, 0x90, 0xE2, if response.hovered() { 70 } else { 38 });
+            match &waiting {
+                Some(Value::Text(text)) => {
+                    ui.painter().rect_filled(area.shrink(1.0), 0.0, Color32::WHITE);
+                    let at = if lines { area.left_top() + vec2(3.0, 1.0) } else { area.left_center() + vec2(3.0, 0.0) };
+                    let align = if lines { Align2::LEFT_TOP } else { Align2::LEFT_CENTER };
+                    ui.painter().with_clip_rect(area).text(at, align, text, FontId::proportional(size), ink);
+                }
+                Some(Value::On(on)) => {
+                    ui.painter().rect_filled(area.shrink(1.0), 0.0, Color32::WHITE);
+                    if *on {
+                        let sign = if field.kind == FieldKind::Radio { "●" } else { ph::CHECK };
+                        ui.painter().text(area.center(), Align2::CENTER_CENTER, sign, FontId::proportional(area.height() * 0.8), ink);
+                    }
+                }
+                None => {}
+            }
+            ui.painter().rect_filled(area, 1.0, tint);
+            if response.has_focus() {
+                ui.painter().rect_stroke(area, 1.0, Stroke::new(2.0, Color32::from_rgb(0x1E, 0x6F, 0xD9)), StrokeKind::Outside);
+            }
+            let response = response.on_hover_cursor(match field.kind {
+                FieldKind::Text { .. } => CursorIcon::Text,
+                _ => CursorIcon::PointingHand,
+            });
+            match &field.kind {
+                FieldKind::Text { .. } => {
+                    // Le clavier passe d'un champ à l'autre avec la touche Tab.
+                    if response.clicked() || response.gained_focus() {
+                        response.scroll_to_me(None);
+                        response.request_focus();
+                        self.end_typing();
+                        self.typing = Some(Typing { page, index: field.index, text: field.value.clone(), before: field.value, seen: true });
+                    }
+                }
+                FieldKind::Check if response.clicked() => self.fill(page, field.index, Value::On(!field.on)),
+                FieldKind::Radio if response.clicked() && !field.on => self.fill(page, field.index, Value::On(true)),
+                FieldKind::List { options, free } => {
+                    let mut chosen = None;
+                    egui::Popup::menu(&response).show(|ui| {
+                        ui.set_min_width(area.width().max(120.0));
+                        if *free && ui.button("Écrire autre chose…").clicked() {
+                            response.request_focus();
+                            self.typing = Some(Typing { page, index: field.index, text: field.value.clone(), before: field.value.clone(), seen: true });
+                        }
+                        ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                            for [kept, shown] in options {
+                                if ui.selectable_label(*kept == field.value || *shown == field.value, shown).clicked() {
+                                    chosen = Some(shown.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                    if let Some(chosen) = chosen {
+                        self.fill(page, field.index, Value::Text(chosen));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 

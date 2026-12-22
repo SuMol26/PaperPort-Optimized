@@ -11,6 +11,7 @@ use liasse_core::compose::{A4, Corner, Numbering};
 use liasse_core::export::{Export, Format, Ink};
 use liasse_core::library;
 use liasse_core::pages::Info;
+use liasse_core::protect::Protection;
 use liasse_core::retouch::{self, Adjust, Op};
 
 use crate::app::{App, SCALES, text_style};
@@ -49,6 +50,8 @@ pub enum Dialog {
     Resize { paths: Vec<PathBuf>, percent: f32 },
     Adjust(Box<Adjusting>),
     Number { path: PathBuf, pages: Vec<usize>, numbering: Numbering },
+    /// `locked` est inconnu le temps de lire le fichier.
+    Password { path: PathBuf, locked: Option<bool>, new: Protection, again: String, current: String, limits: bool },
     BlankPdf { folder: PathBuf, name: String, size: usize, turned: bool, count: usize },
 }
 
@@ -378,6 +381,8 @@ impl App {
                 let [w, h] = SIZES[size].1;
                 self.blank_pdf(folder, name, if turned { [h, w] } else { [w, h] }, count);
             }
+            Dialog::Password { path, locked: Some(true), current, .. } => self.unprotect(path, current),
+            Dialog::Password { path, new, limits, .. } => self.protect(path, if limits { new } else { Protection { open: new.open, ..Default::default() } }),
             Dialog::PageNumber { number } => {
                 if let (Some(viewer), Ok(number)) = (&mut self.viewer, number.trim().parse::<usize>()) {
                     viewer.go_to_page(number.saturating_sub(1));
@@ -565,6 +570,38 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             ui.checkbox(&mut numbering.total, "Ajouter le nombre de pages (3 / 12)");
             buttons(ui, "Numéroter", true)
         }
+        Dialog::Password { locked: None, .. } => {
+            ui.heading("Mot de passe");
+            ui.spinner();
+            if ui.button("Annuler").clicked() { Outcome::Cancel } else { Outcome::Stay }
+        }
+        Dialog::Password { locked: Some(true), current, .. } => {
+            ui.heading("Retirer le mot de passe");
+            ui.label("Ce document est protégé. Donnez son mot de passe : il s'ouvrira ensuite librement, et pourra être modifié.");
+            let enter = secret(ui, "Mot de passe actuel", current);
+            if enter && !current.is_empty() { Outcome::Accept } else { buttons(ui, "Retirer", !current.is_empty()) }
+        }
+        Dialog::Password { new, again, limits, .. } => {
+            ui.heading("Protéger par un mot de passe");
+            secret(ui, "Mot de passe pour ouvrir le document", &mut new.open);
+            secret(ui, "Le même, encore une fois", again);
+            ui.label("Notez-le bien : sans lui, plus personne ne pourra ouvrir ce document, pas même Liasse.");
+            ui.add_space(4.0);
+            ui.checkbox(limits, "Limiter aussi ce qui est permis");
+            if *limits {
+                ui.checkbox(&mut new.print, "Imprimer");
+                ui.checkbox(&mut new.copy, "Copier le texte et les images");
+                ui.checkbox(&mut new.change, "Modifier, annoter et remplir");
+                secret(ui, "Second mot de passe, pour lever ces limites", &mut new.master);
+                ui.label("Avec des limites seules, laissez vide le mot de passe d'ouverture.");
+            }
+            let wanted = if *limits { new.clone() } else { Protection { open: new.open.clone(), ..Default::default() } };
+            let problem = if new.open != *again { Some("Les deux mots de passe ne sont pas les mêmes.") } else { wanted.problem() };
+            if let Some(problem) = problem.filter(|_| !(new.open.is_empty() && again.is_empty() && !*limits)) {
+                ui.colored_label(theme::palette(ui.ctx()).error, problem);
+            }
+            buttons(ui, "Protéger", problem.is_none())
+        }
         Dialog::BlankPdf { name, size, turned, count, .. } => {
             ui.heading("PDF vide");
             let label = ui.label("Nom du document");
@@ -610,6 +647,13 @@ fn body(ui: &mut egui::Ui, dialog: &mut Dialog, graphics: &str, redraws: Option<
             if ui.button("Fermer").clicked() { Outcome::Cancel } else { Outcome::Stay }
         }
     }
+}
+
+/// Champ dont le texte reste caché. Rend vrai quand Entrée le termine.
+fn secret(ui: &mut egui::Ui, label: &str, value: &mut String) -> bool {
+    let label = ui.label(label);
+    let edit = ui.add(egui::TextEdit::singleline(value).password(true).desired_width(f32::INFINITY)).labelled_by(label.id);
+    edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
 fn info_fields(ui: &mut egui::Ui, info: &mut Info) {

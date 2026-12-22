@@ -7,12 +7,14 @@ use std::time::Duration;
 use liasse_core::annot::{self, Align, Annotation, Edit, Map, Shape, Style};
 use liasse_core::engine::{Engine, Event, OpenError, PageKey, SearchQuery, Target, ThumbKey};
 use liasse_core::export::{Format, export_text};
+use liasse_core::forms::{self, Field, FieldKind, Value};
 use liasse_core::geom::Rect;
 use liasse_core::index::Rules;
 use liasse_core::library::{History, Stamp};
 use liasse_core::pages::{self, Info};
 use liasse_core::compose::{self, Corner, Numbering};
 use liasse_core::pdfium;
+use liasse_core::protect::{self, Protection};
 use liasse_core::retouch::{Adjust, Op};
 use liasse_devices::Word;
 use lopdf::{Document, Object, Stream, dictionary};
@@ -300,6 +302,132 @@ fn protected_documents_open_with_their_password_and_refuse_edits() {
     assert!(matches!(opened(Some("faux")), Err(OpenError::Password)));
     assert_eq!(opened(Some("secret")).unwrap().sizes.len(), 3);
     assert!(pages::rotate(&a, &[0], 90).is_err());
+}
+
+#[test]
+fn a_password_is_set_then_removed() {
+    let (_dir, a, _) = setup();
+    let opened = |password: Option<&str>| {
+        let doc = pdfium::get().unwrap().load_pdf_from_file(&a, password).ok()?;
+        let state = Document::load_with_options(&a, lopdf::LoadOptions::with_password(password.unwrap_or_default())).unwrap();
+        let printable = state.encryption_state.is_none_or(|s| s.permissions().contains(lopdf::Permissions::PRINTABLE));
+        Some((doc.pages().iter().map(|p| p.text().unwrap().all().trim().to_owned()).collect::<Vec<_>>(), printable))
+    };
+    let pages = ["un", "deux", "trois"].map(String::from).to_vec();
+    pages::set_info(&a, &Info { title: "Été".into(), ..Default::default() }).and_then(|b| Ok(std::fs::write(&a, b)?)).unwrap();
+
+    let lock = |protection: &Protection| std::fs::write(&a, protect::protect(&a, protection).unwrap()).unwrap();
+    lock(&Protection { open: "clé d'été".into(), ..Default::default() });
+    assert!(protect::is_protected(&a).unwrap());
+    assert!(pages::intact(&std::fs::read(&a).unwrap()));
+    assert_eq!(opened(None), None);
+    assert_eq!(opened(Some("clé d'ete")), None);
+    assert_eq!(opened(Some("clé d'été")), Some((pages.clone(), true)));
+    assert!(protect::protect(&a, &Protection { open: "autre".into(), ..Default::default() }).is_err());
+    assert!(protect::unprotect(&a, "faux").is_err());
+    std::fs::write(&a, protect::unprotect(&a, "clé d'été").unwrap()).unwrap();
+    assert!(!protect::is_protected(&a).unwrap());
+    assert_eq!(opened(None), Some((pages.clone(), true)));
+    let doc = pages::open(&a).unwrap();
+    let info = doc.trailer.get_deref(b"Info", &doc).unwrap().as_dict().unwrap();
+    assert_eq!(lopdf::decode_text_string(info.get(b"Title").unwrap()).unwrap(), "Été");
+
+    // Libre à la lecture, mais pas à l'impression.
+    let limited = Protection { print: false, ..Default::default() };
+    assert!(protect::protect(&a, &limited).is_err());
+    assert!(protect::protect(&a, &Protection { open: "x".into(), master: "x".into(), ..limited.clone() }).is_err());
+    lock(&Protection { master: "maître".into(), ..limited });
+    assert_eq!(opened(None), Some((pages, false)));
+    for wrong in ["", "faux"] {
+        assert!(protect::unprotect(&a, wrong).is_err());
+    }
+    let free = protect::unprotect(&a, "maître").unwrap();
+    assert_eq!(texts(&free).len(), 3);
+}
+
+/// Formulaire : nom, prix, port et total calculé, case, deux choix liés, liste.
+fn form(path: &Path) {
+    sample(path, &["Formulaire"]);
+    let mut doc = Document::load(path).unwrap();
+    let page = doc.page_iter().next().unwrap();
+    let mut widgets: Vec<Object> = Vec::new();
+    let mut place = |doc: &mut Document, y: i64, mut dict: lopdf::Dictionary| {
+        dict.set("Type", "Annot");
+        dict.set("Subtype", "Widget");
+        dict.set("Rect", vec![80.into(), y.into(), if dict.has(b"Small") { 95 } else { 180 }.into(), (y + 15).into()]);
+        dict.remove(b"Small");
+        dict.set("MK", dictionary! { "BC" => vec![0.into()] });
+        let id = doc.add_object(dict);
+        widgets.push(id.into());
+        id
+    };
+    let text = |t: &str| lopdf::text_string(t);
+    let name = place(&mut doc, 220, dictionary! { "FT" => "Tx", "T" => text("nom"), "TU" => text("Prénom et nom") });
+    let js = |code: &str| dictionary! { "S" => "JavaScript", "JS" => text(code) };
+    let format = js("AFNumber_Format(2, 3, 0, 0, \" €\", false);");
+    let price = place(&mut doc, 200, dictionary! { "FT" => "Tx", "T" => text("prix"), "AA" => dictionary! { "F" => format.clone() } });
+    let carriage = place(&mut doc, 180, dictionary! { "FT" => "Tx", "T" => text("port") });
+    let sum = js("AFSimple_Calculate(\"SUM\", new Array (\"prix\", \"port\"));");
+    let total = place(&mut doc, 160, dictionary! { "FT" => "Tx", "Ff" => 1, "T" => text("total"), "AA" => dictionary! { "F" => format, "C" => sum } });
+    let agree = place(&mut doc, 140, dictionary! { "Small" => true, "FT" => "Btn", "T" => text("accord") });
+    let group = doc.new_object_id();
+    let choices = [120, 100].map(|y| place(&mut doc, y, dictionary! { "Small" => true, "Parent" => group }));
+    doc.objects.insert(group, Object::Dictionary(dictionary! {
+        "FT" => "Btn", "Ff" => 1 << 15, "T" => text("civilité"), "Kids" => choices.map(Object::from).to_vec(),
+    }));
+    let options = vec![Object::Array(vec![text("FR"), text("France")]), Object::Array(vec![text("BE"), text("Belgique")])];
+    let country = place(&mut doc, 80, dictionary! { "FT" => "Ch", "Ff" => 1 << 17, "T" => text("pays"), "Opt" => options });
+    doc.get_dictionary_mut(page).unwrap().set("Annots", widgets);
+    let fields = [name, price, carriage, total, agree, group, country].map(Object::from).to_vec();
+    let form = dictionary! { "Fields" => fields, "DA" => Object::string_literal("/Helv 0 Tf 0 0 1 rg"), "CO" => vec![total.into()], "XFA" => text("ancien") };
+    let form = doc.add_object(form);
+    doc.catalog_mut().unwrap().set("AcroForm", form);
+    doc.save(path).unwrap();
+}
+
+#[test]
+fn a_form_is_filled_and_its_total_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("formulaire.pdf");
+    form(&path);
+    let before = forms::fields(&path).unwrap();
+    assert_eq!(before.len(), 8);
+    assert_eq!((before[0].label.as_str(), before[3].locked), ("Prénom et nom", true));
+    assert!(matches!(&before[7].kind, FieldKind::List { options, free: false } if options[1] == ["BE", "Belgique"]));
+
+    let text = |t: &str| Value::Text(t.into());
+    let fill = |edits: Vec<(usize, Value)>| -> Vec<Field> {
+        let edits: Vec<_> = edits.into_iter().map(|(index, value)| (0, Edit::Fill { index, value })).collect();
+        std::fs::write(&path, annot::apply(&path, &edits).unwrap()).unwrap();
+        forms::fields(&path).unwrap()
+    };
+    let after = fill(vec![
+        (0, text("Zoé (Œuvres)")),
+        (1, text("1 234,50")),
+        (2, text("0,25")),
+        (4, Value::On(true)),
+        (5, Value::On(true)),
+        (7, text("Belgique")),
+    ]);
+    let values: Vec<&str> = after.iter().map(|f| f.value.as_str()).collect();
+    assert_eq!(values[..4], ["Zoé (Œuvres)", "1 234,50", "0,25", "1234.75"]);
+    assert_eq!(values[7], "BE");
+    assert_eq!(after.iter().map(|f| f.on).collect::<Vec<_>>(), [false, false, false, false, true, true, false, false]);
+    // L'autre choix efface le premier ; une case se décoche.
+    let after = fill(vec![(6, Value::On(true)), (4, Value::On(false))]);
+    assert_eq!(after.iter().map(|f| f.on).collect::<Vec<_>>(), [false, false, false, false, false, false, true, false]);
+    assert!(annot::apply(&path, &[(0, Edit::Fill { index: 3, value: text("7") })]).is_err());
+
+    // PDFium montre chaque valeur à sa place, et rien dans la case décochée.
+    let (filled, data) = render(&path, 0, 400);
+    for (i, field) in after.iter().enumerate() {
+        // Sans le contour.
+        let r = data.geom.rect_to_view(field.rect.expand(-2.0));
+        let [w, h] = [filled.width() as f32, filled.height() as f32];
+        let ink = filled.enumerate_pixels().filter(|(x, y, p)| r.contains([*x as f32 / w, *y as f32 / h]) && p.0 != [255; 4]);
+        assert_eq!(ink.count() > 4, field.on || !matches!(field.kind, FieldKind::Check | FieldKind::Radio), "champ {i}");
+    }
+    assert!(!pages::open(&path).unwrap().objects.values().any(|o| o.as_dict().is_ok_and(|d| d.has(b"XFA"))));
 }
 
 #[test]

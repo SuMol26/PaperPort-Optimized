@@ -1,6 +1,6 @@
 # Options de PaperPort 14 et état dans Liasse
 
-But : retrouver 100 % des options. Sur 133 lignes, **85 faites, 21 en partie, 27 à faire**.
+But : retrouver 100 % des options. Sur 133 lignes, **86 faites, 22 en partie, 25 à faire**.
 Une ligne peut regrouper plusieurs réglages : ce compte donne une idée, pas un pourcentage exact.
 
 Sources : l'[inventaire relevé sur le PC](https://claude.ai/artifact/9P8SPtG2iUWCdBgPxF1P7R)
@@ -197,8 +197,8 @@ pour les options absentes de l'édition SE.
 
 | Option | État | Remarque |
 |---|---|---|
-| PDF protégés | 🟡 | Lecture avec mot de passe ; ni création, ni modification |
-| Poser un mot de passe et des permissions | ⬜ |  |
-| Remplir un formulaire, calculs | ⬜ |  |
+| PDF protégés | 🟡 | Lecture avec leur mot de passe ; pour les modifier, il faut d'abord le retirer |
+| Poser un mot de passe et des permissions | ✅ | AES 256 bits ; imprimer, copier, modifier au choix |
+| Remplir un formulaire, calculs | 🟡 | Texte, cases, choix et listes ; sommes, produits, moyennes. Les calculs écrits comme des programmes ne sont pas lancés |
 | Rendre un formulaire remplissable (FormTyper) | ⬜ |  |
 | Vérifier une signature | ⬜ |  |

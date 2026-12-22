@@ -54,6 +54,11 @@ impl ThumbCache {
         })
     }
 
+    pub fn forget(&self, path: &Path) -> Result<()> {
+        self.db.execute("DELETE FROM thumb WHERE path = ?1", [path.to_string_lossy()])?;
+        Ok(())
+    }
+
     pub fn put(&self, path: &Path, page: u32, stamp: Stamp, image: &RgbImage, pages: u32) -> Result<()> {
         let mut jpeg = Vec::new();
         JpegEncoder::new_with_quality(&mut jpeg, 85).encode(

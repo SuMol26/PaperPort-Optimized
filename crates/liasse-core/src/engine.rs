@@ -19,6 +19,7 @@ use liasse_devices::{Word, ocr};
 use pdfium_render::prelude::*;
 
 use crate::annot::Existing;
+use crate::forms::{self, Field};
 use crate::convert::{self, Placed, Sheet};
 use crate::geom::{PageGeom, Rect};
 use crate::index::{Hit, Index, Record, Rules, Unread};
@@ -51,6 +52,7 @@ pub struct DocInfo {
     pub sizes: Vec<[f32; 2]>,
     pub info: Info,
     pub marks: Vec<Mark>,
+    pub fields: Vec<Field>,
 }
 
 /// Signet d'un PDF.
@@ -118,6 +120,7 @@ pub struct SearchQuery {
 
 enum Job {
     Open { path: PathBuf, stamp: Stamp, password: Option<String> },
+    Forget { path: PathBuf },
     Text { path: PathBuf, stamp: Stamp, page: usize, area: Option<Rect> },
     Release { path: PathBuf, done: Sender<()> },
     /// Relit un PDF, et le réécrit au propre si `rewrite`.
@@ -373,6 +376,11 @@ impl Engine {
     fn job(&self, job: Job) {
         self.shared.lock().jobs.push_back(job);
         self.shared.wake.notify_all();
+    }
+
+    /// Efface les images gardées d'un document, qui vient d'être protégé.
+    pub fn forget(&self, path: PathBuf) {
+        self.job(Job::Forget { path });
     }
 
     pub fn open(&self, path: PathBuf, stamp: Stamp, password: Option<String>) {
@@ -844,7 +852,13 @@ impl PdfWorker {
                 }
                 PdfWork::Thumb(key) => {
                     let made = guard(|| self.thumb(&key));
-                    finish_thumb(&shared, &self.cache, key, made);
+                    if self.passwords.contains_key(&key.path) {
+                        // L'image d'un document protégé ne reste pas sur le disque.
+                        let (image, pages) = made.map_or_else(|e| (Err(e.to_string()), 0), |(image, pages)| (Ok(image), pages));
+                        shared.send(Event::Thumb { key, image, pages });
+                    } else {
+                        finish_thumb(&shared, &self.cache, key, made);
+                    }
                 }
                 PdfWork::Find(path, stamp, query, rules, page, last) => {
                     if let Ok(rects) = guard(|| self.find(&path, stamp, &query, rules, page))
@@ -870,7 +884,7 @@ impl PdfWorker {
                 }
                 let result = if Kind::of(&path) == Kind::Image {
                     guard(|| images::page_sizes(&path))
-                        .map(|sizes| DocInfo { sizes, info: Info::default(), marks: Vec::new() })
+                        .map(|sizes| DocInfo { sizes, info: Info::default(), marks: Vec::new(), fields: Vec::new() })
                         .map_err(|e| OpenError::Other(e.to_string()))
                 } else {
                     self.open_document(&path, stamp)
@@ -938,6 +952,7 @@ impl PdfWorker {
                 });
                 let _ = reply.send(checked);
             }
+            Job::Forget { path } => drop(self.cache.forget(&path)),
             Job::Release { path, done } => {
                 self.docs.retain(|(p, ..)| *p != path);
                 if let Some(current) = self.indexing.take_if(|i| i.path == path) {
@@ -950,9 +965,13 @@ impl PdfWorker {
     }
 
     fn load(&self, path: &Path) -> Result<PdfDocument<'static>, OpenError> {
+        self.load_with(path, self.passwords.get(path).map(String::as_str))
+    }
+
+    fn load_with(&self, path: &Path, password: Option<&str>) -> Result<PdfDocument<'static>, OpenError> {
         let pdfium = pdfium::get().map_err(|e| OpenError::Other(e.to_string()))?;
         pdfium
-            .load_pdf_from_file(path, self.passwords.get(path).map(String::as_str))
+            .load_pdf_from_file(path, password)
             .map_err(|e| match e {
                 PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => OpenError::Password,
                 PdfiumError::IoError(e) => OpenError::Other(e.to_string()),
@@ -996,7 +1015,9 @@ impl PdfWorker {
                 .iter()
                 .map(|r| [r.width().value.max(1.0), r.height().value.max(1.0)])
                 .collect();
-            Ok(DocInfo { sizes, info: info(doc), marks: marks(doc) })
+            // Lu à part, et seulement s'il y a un formulaire : ce second lecteur est plus lent.
+            let fields = doc.form().and_then(|_| forms::fields(path).ok()).unwrap_or_default();
+            Ok(DocInfo { sizes, info: info(doc), marks: marks(doc), fields })
         })
         .map_err(|e| OpenError::Other(e.to_string()))
     }
@@ -1083,7 +1104,8 @@ impl PdfWorker {
         }
         let mut record = Record { pages: 1, ..Default::default() };
         if Kind::of(&path) == Kind::Pdf
-            && let Ok(doc) = self.load(&path)
+            // Sans mot de passe, même connu : l'index garderait en clair le texte d'un document protégé.
+            && let Ok(doc) = self.load_with(&path, None)
         {
             let info = info(&doc);
             record.title = info.title;

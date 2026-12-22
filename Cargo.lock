@@ -1871,6 +1871,7 @@ version = "0.8.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
+ "getrandom",
  "image",
  "liasse-devices",
  "lopdf",

@@ -10,7 +10,8 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{Align, ColorImage, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui, ViewportBuilder, ViewportCommand, ViewportId};
 use egui_phosphor::regular as ph;
 use liasse_core::export::{self, Export};
-use liasse_core::{annot, compose};
+use liasse_core::{annot, compose, protect};
+use liasse_core::protect::Protection;
 use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
 use liasse_core::index::{FIELDS, Hit, Rules};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
@@ -45,6 +46,8 @@ pub struct Done {
     /// Fichiers à ouvrir ensuite, avec ce programme ou celui que Windows leur associe.
     pub open: Vec<PathBuf>,
     pub program: Option<PathBuf>,
+    /// Mot de passe qui vient d'être posé : le document ouvert le reste.
+    pub password: Option<String>,
 }
 
 enum Message {
@@ -106,6 +109,8 @@ pub struct DocWindow {
 
 /// Réponse d'une fenêtre de choix de fichiers du système.
 enum Picked {
+    /// Ce PDF est-il protégé ?
+    Locked(Result<bool, String>),
     Import(PathBuf, Vec<PathBuf>),
     Root(PathBuf),
     ScanFolder(PathBuf),
@@ -505,7 +510,7 @@ impl App {
             Email | EmailTo => !targets.is_empty(),
             ToWord | ToExcel => settled && !targets.is_empty(),
             SendBar => true,
-            Repair | Searchable => settled && one_pdf,
+            Repair | Searchable | Password => settled && one_pdf,
             WindowsProperties => one || (self.viewer.is_none() && targets.is_empty() && self.desktop.folder.is_some()),
             FolderNotes => self.viewer.is_none() && self.desktop.folder.is_some(),
             SelectAll => self.viewer.is_none(),
@@ -719,6 +724,12 @@ impl App {
                 self.dialog = Some(Dialog::SaveAs { paths: targets, export });
             }
             Repair => self.repair(targets[0].clone()),
+            Password => {
+                let path = targets[0].clone();
+                let (new, again, current) = Default::default();
+                self.dialog = Some(Dialog::Password { path: path.clone(), locked: None, new, again, current, limits: false });
+                self.pick(move || Some(Picked::Locked(protect::is_protected(&path).map_err(|e| format!("{e:#}")))));
+            }
             Email => self.email(targets, String::new()),
             EmailTo => self.dialog = Some(Dialog::Recipients { paths: targets, new: Recipient::default() }),
             ToWord => self.convert(targets, export::Format::Word),
@@ -1305,6 +1316,25 @@ impl App {
         });
     }
 
+    pub fn protect(&mut self, path: PathBuf, protection: Protection) {
+        let engine = self.engine.clone();
+        self.run("Protection", vec![path.clone()], move |history| {
+            let bytes = protect::protect(&path, &protection)?;
+            history.replace("Protéger", &path, &bytes)?;
+            engine.forget(path.clone());
+            let password = Some(if protection.open.is_empty() { protection.master } else { protection.open });
+            Ok(Done { select: vec![path], message: Some("Document protégé.".into()), password, ..Default::default() })
+        });
+    }
+
+    pub fn unprotect(&mut self, path: PathBuf, password: String) {
+        self.run("Retrait du mot de passe", vec![path.clone()], move |history| {
+            let bytes = protect::unprotect(&path, &password)?;
+            history.replace("Retirer le mot de passe", &path, &bytes)?;
+            Ok(Done { select: vec![path], message: Some("Mot de passe retiré.".into()), ..Default::default() })
+        });
+    }
+
     pub fn add_text_annotation(&mut self, target: TextTarget, text: String) {
         let size = self.settings.text_size;
         let color = self.annotation_color();
@@ -1370,11 +1400,13 @@ impl App {
             return;
         };
         let edits = std::mem::take(&mut viewer.edits);
+        let filled = edits.iter().all(|(_, e)| matches!(e, annot::Edit::Fill { .. }));
+        let label = if filled { "Remplir le formulaire" } else { "Annoter" };
         let path = viewer.path.clone();
         self.active = id;
         self.run("Enregistrement", vec![path.clone()], move |history| {
             let bytes = annot::apply(&path, &edits)?;
-            history.replace("Annoter", &path, &bytes)?;
+            history.replace(label, &path, &bytes)?;
             Ok(Done::default())
         });
         self.active = ViewportId::ROOT;
@@ -1383,6 +1415,7 @@ impl App {
     /// La fenêtre a été fermée. Ses dernières annotations restent à écrire : voir `logic`.
     pub fn close_window(&mut self, id: ViewportId) {
         if let Some(viewer) = self.windows.iter_mut().find(|w| w.id == id).and_then(|w| w.viewer.as_mut()) {
+            viewer.end_typing();
             viewer.closing = true;
         }
     }
@@ -1563,6 +1596,18 @@ impl App {
                                 *custom = Some(found);
                             }
                         }
+                        Picked::Locked(found) => {
+                            let window = self.windows.iter_mut().find(|w| w.id == window);
+                            let dialog = window.map_or(&mut self.dialog, |w| &mut w.dialog);
+                            match (found, &mut *dialog) {
+                                (Ok(found), Some(Dialog::Password { locked, .. })) => *locked = Some(found),
+                                (Err(e), Some(Dialog::Password { .. })) => {
+                                    *dialog = None;
+                                    self.toast(e, true);
+                                }
+                                _ => {}
+                            }
+                        }
                         Picked::StampPicture(path) => self.add_stamp_picture(&path),
                         Picked::ScanFolder(path) => self.move_capture(path),
                         Picked::Root(path) => self.add_root(path),
@@ -1607,6 +1652,7 @@ impl App {
                 let owner = self.owner;
                 if let Some(viewer) = self.windows.iter_mut().find(|w| w.id == owner).and_then(|w| w.viewer.as_mut()) {
                     viewer.pending.clear();
+                    viewer.filled.clear();
                 }
                 self.capture_saved(Err(e));
                 Done::default()
@@ -1655,7 +1701,7 @@ impl App {
             match Stamp::of(&viewer.path) {
                 Ok(stamp) if stamp != viewer.stamp => {
                     viewer.reload(stamp, done.pages_changed);
-                    engine.open(viewer.path.clone(), stamp, None);
+                    engine.open(viewer.path.clone(), stamp, done.password.clone());
                     true
                 }
                 Ok(_) => true,
@@ -2234,6 +2280,7 @@ impl App {
             }
         }
         let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        self.windows.iter_mut().filter_map(|w| w.viewer.as_mut()).for_each(Viewer::end_typing);
         for viewer in self.windows.iter_mut().filter_map(|w| w.viewer.as_mut()).filter(|v| !v.edits.is_empty()) {
             let edits = std::mem::take(&mut viewer.edits);
             self.engine.release(&viewer.path);

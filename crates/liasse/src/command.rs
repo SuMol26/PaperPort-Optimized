@@ -122,6 +122,7 @@ pub enum Command {
     Redo,
     SaveAs,
     Repair,
+    Password,
     WindowsProperties,
     FolderNotes,
     Searchable,
@@ -161,6 +162,7 @@ impl Command {
             Undo => ("Annuler", ph::ARROW_COUNTER_CLOCKWISE, "Annuler la dernière opération sur les fichiers", Some((CTRL, Key::Z))),
             Redo => ("Rétablir", ph::ARROW_CLOCKWISE, "Refaire l'opération annulée", Some((CTRL, Key::Y))),
             SaveAs => ("Enregistrer sous…", ph::FLOPPY_DISK, "Enregistrer en PDF, JPEG, PNG, TIFF ou BMP, avec le choix des couleurs et de la résolution", Some((Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S))),
+            Password => ("Mot de passe", ph::LOCK_KEY, "Protéger ce PDF par un mot de passe, ou le retirer", None),
             Repair => ("Réparer un PDF", ph::WRENCH, "Réécrire un PDF abîmé avec tout ce qui peut y être retrouvé", None),
             WindowsProperties => ("Propriétés Windows", ph::WINDOWS_LOGO, "Taille, dates, partage et droits, dans la fenêtre de Windows", None),
             FolderNotes => ("Notes du dossier", ph::NOTEPAD, "Titre, auteur, sujet et mots-clés donnés à tout ce qui arrive dans ce dossier", None),
@@ -299,7 +301,7 @@ impl Command {
             Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow | Update | PastePages | BlankPdf | ToExcel => [0x4F, 0xB8, 0x6B],
             ToolCrop | TrimMargins | FillHoles | Despeckle | Stack | Unstack | NumberPages | CopyPages | FourUp | ContactSheet | Compose | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
             Straighten | Undo | Redo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
-            Retouch | Repair | Searchable | FolderNotes | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
+            Retouch | Repair | Password | Searchable | FolderNotes | Enhance | Colors | Adjust | ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
             _ => [0x6F, 0xAE, 0xF0],
         };
         Color32::from_rgb(r, g, b)
@@ -433,7 +435,7 @@ pub const DESKTOP_TABS: &[TabSpec] = {
         TabSpec {
             tab: Tab::Tools,
             name: "Outils",
-            groups: &[&[One(ManageFolders), One(NewFolder), One(FolderNotes)], &[One(BlankPdf), One(Searchable), One(Repair)], &[One(Explorer), One(Reveal), One(WindowsProperties)]],
+            groups: &[&[One(ManageFolders), One(NewFolder), One(FolderNotes)], &[One(BlankPdf), One(Searchable), One(Repair), One(Password)], &[One(Explorer), One(Reveal), One(WindowsProperties)]],
         },
         TabSpec { tab: Tab::Help, name: "Aide", groups: &[&[One(Update), One(About)]] },
     ]
@@ -456,7 +458,7 @@ pub const VIEWER_TABS: &[TabSpec] = {
         TabSpec {
             tab: Tab::PageEdit,
             name: "Édition",
-            groups: &[&[One(Undo), One(Redo)], &[One(CopyText), One(ToolText), One(Searchable)], &[One(ToWord), One(ToExcel), One(Email)], &[One(Find)]],
+            groups: &[&[One(Undo), One(Redo)], &[One(CopyText), One(ToolText), One(Searchable), One(Password)], &[One(ToWord), One(ToExcel), One(Email)], &[One(Find)]],
         },
         TabSpec {
             tab: Tab::PageView,

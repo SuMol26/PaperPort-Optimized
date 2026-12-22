@@ -335,6 +335,75 @@ fn closing_a_document_keeps_the_desktop_and_writes_the_last_annotation() {
 }
 
 #[test]
+fn a_form_is_filled_with_the_keyboard_and_the_mouse() {
+    let mut s = Session::start();
+    let path = s.docs.join("alpha.pdf");
+    let mut doc = Document::load(&path).unwrap();
+    let page = doc.page_iter().next().unwrap();
+    let mut fields = Vec::new();
+    for (i, name) in ["nom", "ville", "accord"].into_iter().enumerate() {
+        let y = 270 - 25 * i as i64;
+        let kind = if name == "accord" { "Btn" } else { "Tx" };
+        let field = dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => kind, "T" => lopdf::text_string(name),
+            "Rect" => vec![20.into(), y.into(), if kind == "Btn" { 40 } else { 160 }.into(), (y + 20).into()],
+        };
+        fields.push(Object::from(doc.add_object(field)));
+    }
+    doc.get_dictionary_mut(page).unwrap().set("Annots", fields.clone());
+    doc.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => fields });
+    doc.save(&path).unwrap();
+
+    s.open("alpha");
+    s.until("le champ", |s| s.ui.query_by_label("nom").is_some());
+    s.click("nom");
+    s.ui.event(Event::Text("Zoé".into()));
+    s.ui.run_steps(2);
+    // Tab garde ce qui est écrit et passe au champ suivant.
+    s.ui.key_press(Key::Tab);
+    s.ui.run_steps(4);
+    s.ui.event(Event::Text("Liège".into()));
+    s.ui.run_steps(2);
+    s.click("accord");
+    let filled = |s: &Session| {
+        let fields = liasse_core::forms::fields(&s.docs.join("alpha.pdf")).unwrap_or_default();
+        fields.iter().map(|f| (f.value.clone(), f.on)).collect::<Vec<_>>()
+    };
+    s.until("les valeurs", |s| s.app().busy.is_none() && filled(s).len() == 3 && filled(s)[2].1);
+    assert_eq!(filled(&s)[..2], [("Zoé".into(), false), ("Liège".into(), false)]);
+}
+
+#[test]
+fn a_password_is_set_and_removed_from_the_window() {
+    let mut s = Session::start();
+    let path = s.docs.join("alpha.pdf");
+    s.open("alpha");
+    let fields = |s: &mut Session, labels: &[&str], text: &str| {
+        for label in labels {
+            s.click(label);
+            s.ui.event(Event::Text(text.into()));
+            s.ui.run_steps(2);
+        }
+    };
+    s.click("Édition");
+    s.click("Mot de passe");
+    s.until("la fenêtre", |s| s.ui.query_by_label("Protéger").is_some());
+    fields(&mut s, &["Mot de passe pour ouvrir le document", "Le même, encore une fois"], "été 26");
+    s.click("Protéger");
+    s.idle();
+    assert!(liasse_core::protect::is_protected(&path).unwrap());
+    // Le document reste ouvert, sans redemander ce qui vient d'être choisi.
+    s.until("les pages", |s| s.viewer().is_some_and(Viewer::ready));
+
+    s.click("Mot de passe");
+    s.until("la fenêtre", |s| s.ui.query_by_label("Retirer").is_some());
+    fields(&mut s, &["Mot de passe actuel"], "été 26");
+    s.click("Retirer");
+    s.idle();
+    assert!(!liasse_core::protect::is_protected(&path).unwrap());
+}
+
+#[test]
 fn a_document_already_open_is_not_opened_twice() {
     let mut s = Session::start();
     let (alpha, beta) = (s.docs.join("alpha.pdf"), s.docs.join("beta.pdf"));
