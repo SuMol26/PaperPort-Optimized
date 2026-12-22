@@ -86,6 +86,8 @@ enum Job {
     Open { path: PathBuf, stamp: Stamp, password: Option<String> },
     Text { path: PathBuf, stamp: Stamp, page: usize, area: Option<Rect> },
     Release { path: PathBuf, done: Sender<()> },
+    Sizes { path: PathBuf, stamp: Stamp, reply: Sender<Result<Vec<[f32; 2]>>> },
+    Render { path: PathBuf, stamp: Stamp, page: usize, width: u32, reply: Sender<Result<RgbaImage>> },
 }
 
 struct Find {
@@ -201,12 +203,21 @@ impl Engine {
         let (sync, roots) = unbounded::<Vec<PathBuf>>();
         let (s, mut index) = (shared.clone(), Index::open(&index_db)?);
         spawn("parcours", Box::new(move || {
-            while let Ok(mut folders) = roots.recv() {
+            let (mut folders, mut again) = (Vec::new(), false);
+            loop {
+                if !std::mem::take(&mut again) {
+                    match roots.recv() {
+                        Ok(wanted) => folders = wanted,
+                        Err(_) => return,
+                    }
+                }
                 while let Ok(newer) = roots.try_recv() {
                     folders = newer;
                 }
+                let start = std::time::Instant::now();
                 let mut stale = Vec::new();
-                for root in &folders {
+                // Un dossier affiché peut en contenir un autre : le lire une fois suffit.
+                for root in folders.iter().filter(|r| !folders.iter().any(|f| f != *r && r.starts_with(f))) {
                     let (items, complete) = walk(root);
                     if let Ok(found) = index.sync(root, &items, complete) {
                         stale.extend(found);
@@ -216,6 +227,17 @@ impl Engine {
                 s.lock().index = stale.into();
                 s.wake.notify_all();
                 s.send(Event::Indexing { left });
+                // Une très grande arborescence ne doit pas occuper le disque sans arrêt.
+                let pause = std::time::Instant::now() + (start.elapsed() * 4).min(std::time::Duration::from_secs(60));
+                if start.elapsed().as_millis() > 500 {
+                    loop {
+                        match roots.recv_deadline(pause) {
+                            Ok(newer) => (folders, again) = (newer, true),
+                            Err(e) if e.is_disconnected() => return,
+                            Err(_) => break,
+                        }
+                    }
+                }
             }
         }))?;
 
@@ -278,6 +300,34 @@ impl Engine {
 
     pub fn open(&self, path: PathBuf, stamp: Stamp, password: Option<String>) {
         self.job(Job::Open { path, stamp, password });
+    }
+
+    /// Taille de chaque page. Attend la réponse : à appeler hors du fil de l'interface.
+    pub fn sizes(&self, path: &Path, stamp: Stamp) -> Result<Vec<[f32; 2]>> {
+        if Kind::of(path) == Kind::Image {
+            return guard(|| images::page_sizes(path));
+        }
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        self.job(Job::Sizes { path: path.into(), stamp, reply });
+        answer.recv()?
+    }
+
+    /// Page prête à imprimer, large de `width` pixels au plus. Attend aussi la réponse.
+    pub fn render(&self, path: &Path, stamp: Stamp, page: usize, width: u32) -> Result<RgbImage> {
+        if Kind::of(path) == Kind::Image {
+            return guard(|| {
+                let image = flatten_alpha(images::load(path, page)?);
+                Ok(if image.width() > width {
+                    let height = (image.height() as u64 * width as u64 / image.width() as u64).max(1) as u32;
+                    image::imageops::thumbnail(&image, width, height)
+                } else {
+                    image
+                })
+            });
+        }
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        self.job(Job::Render { path: path.into(), stamp, page, width, reply });
+        Ok(DynamicImage::from(answer.recv()??).into_rgb8())
     }
 
     /// Texte d'une page, ou d'une zone donnée en points PDF.
@@ -460,7 +510,8 @@ struct Indexing {
 
 /// Au-delà, le texte d'un document n'est plus ajouté à l'index.
 const MAX_TEXT: usize = 16 << 20;
-const OPEN_DOCUMENTS: usize = 3;
+/// Un document par fenêtre ouverte, pour les cas courants.
+const OPEN_DOCUMENTS: usize = 8;
 
 struct PdfWorker {
     shared: Arc<Shared>,
@@ -542,6 +593,20 @@ impl PdfWorker {
                     })
                 });
                 self.shared.send(Event::Text { text: text.unwrap_or_default() });
+            }
+            Job::Sizes { path, stamp, reply } => {
+                let sizes = self.open_document(&path, stamp).map(|d| d.sizes).map_err(|e| match e {
+                    OpenError::Password => anyhow!("Ouvrez d'abord ce document protégé, avec son mot de passe."),
+                    OpenError::Other(e) => anyhow!(e),
+                });
+                let _ = reply.send(sizes);
+            }
+            Job::Render { path, stamp, page, width, reply } => {
+                let image = guard(|| {
+                    let page = self.document(&path, stamp)?.pages().get(page as PdfPageIndex)?;
+                    render(&page, PdfRenderConfig::new().set_target_width(width as Pixels))
+                });
+                let _ = reply.send(image);
             }
             Job::Release { path, done } => {
                 self.docs.retain(|(p, ..)| *p != path);

@@ -83,6 +83,13 @@ pub enum Command {
     PageNumber,
     PreviousItem,
     NextItem,
+    ScanNow,
+    ScanSettings,
+    ShowPages,
+    Print,
+    OpenWith,
+    Options,
+    Close,
 }
 
 pub struct Spec {
@@ -104,13 +111,13 @@ impl Command {
             AddRoot => ("Ajouter un dossier", ph::FOLDER_OPEN, "Afficher un dossier existant, sans rien déplacer", None),
             Undo => ("Annuler", ph::ARROW_COUNTER_CLOCKWISE, "Annuler la dernière opération sur les fichiers", Some((CTRL, Key::Z))),
             Refresh => ("Actualiser", ph::ARROWS_CLOCKWISE, "Relire les dossiers et mettre l'index à jour", Some((NONE, Key::F5))),
-            ViewThumbnails => ("Vignettes", ph::SQUARES_FOUR, "Afficher les vignettes", None),
-            ViewDetails => ("Détails", ph::LIST_BULLETS, "Afficher la liste détaillée", None),
+            ViewThumbnails => ("En vignettes", ph::SQUARES_FOUR, "Afficher les vignettes", None),
+            ViewDetails => ("En liste détaillée", ph::LIST_BULLETS, "Afficher la liste détaillée", None),
             ToggleFolders => ("Dossiers", ph::SIDEBAR_SIMPLE, "Afficher ou masquer le volet des dossiers", Some((NONE, Key::F9))),
             ToggleTheme => ("Clair / sombre", ph::CIRCLE_HALF, "Changer de thème", None),
             Enlarge => ("Texte plus grand", ph::TEXT_AA, "Agrandir tout : boutons, icônes et textes. Après 150 %, revient à la taille normale", None),
             About => ("À propos", ph::INFO, "Version et licences", None),
-            Open => ("Ouvrir", ph::EYE, "Ouvrir dans la visionneuse", None),
+            Open => ("Ouvrir", ph::EYE, "Ouvrir dans une nouvelle fenêtre", None),
             OpenExternal => ("Ouvrir ailleurs", ph::ARROW_SQUARE_OUT, "Ouvrir avec le programme associé", Some((CTRL, Key::Enter))),
             Reveal => ("Emplacement", ph::FOLDER_SIMPLE, "Montrer le fichier dans l'Explorateur", None),
             Rename => ("Renommer", ph::TEXTBOX, "Renommer l'élément", Some((NONE, Key::F2))),
@@ -121,7 +128,7 @@ impl Command {
             ToPdf => ("Convertir en PDF", ph::FILE_PDF, "Créer un PDF à partir de l'image", None),
             Delete => ("Supprimer", ph::TRASH, "Mettre à la corbeille", Some((NONE, Key::Delete))),
             SelectAll => ("Sélectionner tout", ph::SELECTION_ALL, "Sélectionner tous les éléments", Some((CTRL, Key::A))),
-            Back => ("Afficher le bureau", ph::HOUSE, "Revenir au bureau", None),
+            Back => ("Afficher le bureau", ph::HOUSE, "Revenir au bureau, sans fermer ce document", None),
             PreviousPage => ("Page précédente", ph::CARET_UP, "Page précédente", Some((NONE, Key::PageUp))),
             NextPage => ("Page suivante", ph::CARET_DOWN, "Page suivante", Some((NONE, Key::PageDown))),
             RotateLeft => ("Vers la gauche", ph::ARROW_ARC_LEFT, "Tourner de 90° vers la gauche", Some((CTRL, Key::L))),
@@ -174,6 +181,13 @@ impl Command {
             PageNumber => ("Numéro…", ph::HASH, "Aller à une page par son numéro", Some((CTRL, Key::G))),
             PreviousItem => ("Objet précédent", ph::SKIP_BACK, "Document précédent du bureau", None),
             NextItem => ("Objet suivant", ph::SKIP_FORWARD, "Document suivant du bureau", None),
+            ScanNow => ("Numériser maintenant", ph::SCAN, "Numériser avec les derniers réglages", Some((NONE, Key::F8))),
+            ScanSettings => ("Paramètres de numérisation", ph::SLIDERS_HORIZONTAL, "Choisir le scanner, la couleur, la résolution…", None),
+            ShowPages => ("Vignettes", ph::IMAGES, "Montrer toutes les pages du document choisi", None),
+            Print => ("Imprimer", ph::PRINTER, "Imprimer le document, ou la sélection", Some((CTRL, Key::P))),
+            OpenWith => ("Ouvrir avec…", ph::APP_WINDOW, "Choisir le programme qui ouvrira ce document", None),
+            Options => ("Options du bureau", ph::GEAR_SIX, "Taille du texte, couleurs, numérisation", None),
+            Close => ("Fermer", ph::X_SQUARE, "Fermer ce document. La croix de la fenêtre fait pareil", Some((CTRL, Key::W))),
         };
         Spec { label, icon, hint, shortcut: shortcut.map(|(m, k)| KeyboardShortcut::new(m, k)) }
     }
@@ -183,11 +197,11 @@ impl Command {
         use Command::*;
         let [r, g, b] = match self {
             NewFolder | AddRoot | Reveal | ToggleFolders | ManageFolders | Explorer | CopyTo | MoveTo | ToolHighlight | ToolNote => [0xFF, 0xC4, 0x3D],
-            Quit | Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
-            Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem => [0x4F, 0xB8, 0x6B],
+            Quit | Close | Delete | DeletePages | DeleteAnnotation | ToPdf => [0xF0, 0x6A, 0x62],
+            Import | InsertPages | NextPage | PreviousPage | FolderBack | MovePageUp | MovePageDown | Paste | FirstPage | LastPage | PreviousItem | NextItem | ScanNow => [0x4F, 0xB8, 0x6B],
             Stack | Unstack | Duplicate | ExtractPages => [0x3D, 0xB5, 0xC9],
             Undo | RotateLeft | RotateRight | Rotate180 | Refresh | Cut | ToolPencil | ToolArrow | ToolLine => [0xFF, 0x96, 0x3B],
-            Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
+            ScanSettings | Options | Rename | Properties | ToolStamp | ToolText | ToolTextBox | Enlarge | CopyText => [0xA9, 0x86, 0xE0],
             _ => [0x6F, 0xAE, 0xF0],
         };
         Color32::from_rgb(r, g, b)
@@ -198,7 +212,7 @@ impl Command {
         use Command::*;
         matches!(
             self,
-            Undo | Refresh | RotateLeft | RotateRight | Rotate180 | FolderBack | FitHeight | Arrange | FirstPage | LastPage | MovePageUp | MovePageDown | PreviousPage | NextPage
+            ScanNow | ScanSettings | Undo | Refresh | RotateLeft | RotateRight | Rotate180 | FolderBack | FitHeight | Arrange | FirstPage | LastPage | MovePageUp | MovePageDown | PreviousPage | NextPage
                 | FitWidth | ToolArrow | ToolLine
         )
     }
@@ -206,12 +220,14 @@ impl Command {
     /// Essayées dans cet ordre : les combinaisons les plus longues d'abord, sinon
     /// Ctrl+Maj+E déclencherait aussi Ctrl+E.
     pub fn with_shortcuts() -> impl Iterator<Item = (Command, KeyboardShortcut)> {
+        let menu = MAIN_MENU.iter().flat_map(|g| g.iter());
         let buttons = DESKTOP_TABS.iter().chain(VIEWER_TABS).flat_map(|t| t.groups).flat_map(|g| g.iter());
         let mut all: Vec<_> = buttons
             .flat_map(|entry| match entry {
                 Entry::One(command) => std::slice::from_ref(command),
                 Entry::Menu(_, commands) => commands,
             })
+            .chain(menu)
             .filter_map(|&c| Some((c, c.spec().shortcut?)))
             .collect();
         all.sort_by_key(|(_, s)| !s.modifiers.shift);
@@ -254,8 +270,17 @@ pub struct TabSpec {
 /// Menu du bouton rond de PaperPort, en haut à gauche.
 pub const MAIN_MENU: &[&[Command]] = {
     use Command::*;
-    &[&[NewFolder, Open, Import], &[Enlarge, ToggleTheme, About], &[Quit]]
+    &[&[NewFolder, Open, Import], &[Print], &[Enlarge, ToggleTheme, Options, About], &[Quit]]
 };
+
+/// Le même, dans la fenêtre d'un document. Rien n'y ferme toute l'application.
+pub const VIEWER_MENU: &[&[Command]] = {
+    use Command::*;
+    &[&[Back, OpenExternal, OpenWith], &[Print], &[Enlarge, ToggleTheme, About], &[Close]]
+};
+
+/// Accès rapide de la fenêtre d'image de PaperPort.
+pub const VIEWER_QUICK: [Command; 3] = [Command::Back, Command::Print, Command::Undo];
 
 pub const ARRANGE: &[Command] =
     &[Command::SortName, Command::SortSize, Command::SortKind, Command::SortDate];
@@ -270,13 +295,12 @@ pub const DESKTOP_TABS: &[TabSpec] = {
             tab: Tab::Desktop,
             name: "Bureau",
             groups: &[
-                // La place de « Numériser maintenant » : faire entrer des documents.
-                &[One(Import)],
-                &[One(ToggleFolders), One(Find), One(Properties)],
+                &[One(ScanNow)],
+                &[One(ToggleFolders), One(ScanSettings), One(ShowPages), One(Find), One(Properties)],
                 &[Menu(View, &[ViewThumbnails, ViewDetails]), Menu(Arrange, ARRANGE)],
                 &[One(FolderBack), One(Refresh)],
-                &[One(Open), One(OpenExternal)],
-                &[One(Enlarge), One(ToggleTheme)],
+                &[One(Open), One(OpenExternal), One(OpenWith)],
+                &[One(Options), One(Enlarge)],
             ],
         },
         TabSpec {
@@ -329,7 +353,7 @@ pub const VIEWER_TABS: &[TabSpec] = {
             tab: Tab::PageView,
             name: "Affichage",
             groups: &[
-                &[One(Back)],
+                &[One(Back), One(Close)],
                 &[One(ZoomIn), One(ZoomOut), One(FitWidth), One(FitHeight), One(FitPage), One(ActualSize)],
                 &[One(PreviousPage), One(NextPage), Menu(GoToPage, &[FirstPage, NextPage, PreviousPage, LastPage, PageNumber])],
                 &[One(PreviousItem), One(NextItem)],

@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 use egui::{Context, Event, Key, Modifiers, Pos2, RawInput, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use liasse_core::annot::{Annotation, Edit, Shape};
 use liasse_core::pages;
-use liasse_paint::{Painter, Target};
+use liasse_paint::{Painter, Target, Textures};
 use lopdf::{Document, Object, Stream, dictionary};
 
 use crate::app::App;
 use crate::settings::{Root, Settings};
-use crate::viewer::Tool;
+use crate::viewer::{Tool, Viewer};
 
 fn sample(path: &Path, texts: &[&str]) {
     let mut doc = Document::with_version("1.5");
@@ -52,7 +53,7 @@ impl Session {
         std::fs::create_dir_all(&data).unwrap();
         sample(&docs.join("alpha.pdf"), &["facture electricite", "page deux", "page trois"]);
         sample(&docs.join("beta.pdf"), &["loyer mars"]);
-        let settings = Settings { roots: vec![Root { path: docs.clone(), color: 0 }], ..Default::default() };
+        let settings = Settings { roots: vec![Root { path: docs.clone(), ..Default::default() }], ..Default::default() };
         settings.save(&data).unwrap();
         let ui = Harness::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
             move |ui, app: &mut Option<App>| {
@@ -61,7 +62,11 @@ impl Session {
                     App::new(ui.ctx(), data.clone()).unwrap()
                 });
                 app.logic(ui.ctx());
-                app.ui(ui);
+                // Une seule fenêtre ici : celle du dernier document ouvert, sinon le bureau.
+                match app.windows.last().map(|w| w.id) {
+                    Some(id) => app.window_ui(ui, id),
+                    None => app.ui(ui),
+                }
             },
             None,
         );
@@ -72,6 +77,17 @@ impl Session {
 
     fn app(&self) -> &App {
         self.ui.state().as_ref().unwrap()
+    }
+
+    fn viewer(&self) -> Option<&Viewer> {
+        self.app().windows.last()?.viewer.as_ref()
+    }
+
+    /// La croix de la fenêtre du document.
+    fn close(&mut self) {
+        let id = self.app().windows.last().unwrap().id;
+        self.app_mut().close_window(id);
+        self.ui.run_steps(3);
     }
 
     fn app_mut(&mut self) -> &mut App {
@@ -114,7 +130,17 @@ impl Session {
     fn open(&mut self, label: &str) {
         self.click(label);
         self.ui.key_press(Key::Enter);
-        self.until("document ouvert", |s| s.app().viewer.as_ref().is_some_and(|v| v.ready()));
+        self.until("document ouvert", |s| s.viewer().is_some_and(|v| v.ready()));
+    }
+
+    /// Fichier dont le nom commence ainsi, dès qu'il existe.
+    fn until_file(&mut self, start: &str) -> PathBuf {
+        let find = |s: &Self| {
+            let mut paths = std::fs::read_dir(&s.docs).unwrap().map(|e| e.unwrap().path());
+            paths.find(|p| p.file_name().unwrap().to_string_lossy().starts_with(start))
+        };
+        self.until(start, |s| find(s).is_some());
+        find(self).unwrap()
     }
 
     fn page_count(&self, name: &str) -> usize {
@@ -189,7 +215,7 @@ fn documents_are_stacked_in_the_order_they_were_chosen() {
 fn highlighting_is_written_to_the_file_and_can_be_undone() {
     let mut s = Session::start();
     s.open("alpha");
-    s.app_mut().viewer.as_mut().unwrap().tool = Tool::Highlight;
+    s.app_mut().windows[0].viewer.as_mut().unwrap().tool = Tool::Highlight;
     // Les outils attendent le premier rendu de la page.
     let written = |s: &Session| s.annotations("alpha.pdf") == 1;
     for _ in 0..40 {
@@ -258,13 +284,73 @@ fn the_next_document_opens_without_going_back_to_the_desktop() {
     s.click("Affichage");
     s.click("Objet suivant");
     let beta = s.docs.join("beta.pdf");
-    s.until("beta ouvert", |s| s.app().viewer.as_ref().is_some_and(|v| v.ready() && v.path == beta));
+    s.until("beta ouvert", |s| s.viewer().is_some_and(|v| v.ready() && v.path == beta));
     // Toujours sur le même onglet, d'où l'on revient au document précédent.
     s.click("Objet précédent");
     let alpha = s.docs.join("alpha.pdf");
-    s.until("alpha ouvert", |s| s.app().viewer.as_ref().is_some_and(|v| v.ready() && v.path == alpha));
-    s.click("Afficher le bureau");
-    assert!(s.app().viewer.is_none());
+    s.until("alpha ouvert", |s| s.viewer().is_some_and(|v| v.ready() && v.path == alpha));
+    s.close();
+    assert!(s.app().windows.is_empty() && s.ui.query_by_label("alpha").is_some());
+}
+
+#[test]
+fn closing_a_document_keeps_the_desktop_and_writes_the_last_annotation() {
+    let mut s = Session::start();
+    s.open("alpha");
+    let note = Annotation { shape: Shape::Note { at: [0.5, 0.5], text: "relire".into() }, color: [1.0, 0.8, 0.2] };
+    s.app_mut().windows[0].viewer.as_mut().unwrap().edits.push((0, Edit::Add(note)));
+    s.close();
+    s.idle();
+    assert_eq!(s.annotations("alpha.pdf"), 1);
+    s.until("le bureau", |s| s.app().windows.is_empty() && s.ui.query_by_label("beta").is_some());
+}
+
+#[test]
+fn a_document_already_open_is_not_opened_twice() {
+    let mut s = Session::start();
+    let (alpha, beta) = (s.docs.join("alpha.pdf"), s.docs.join("beta.pdf"));
+    for path in [&alpha, &beta, &alpha] {
+        s.app_mut().open(path.clone());
+        s.ui.run_steps(2);
+    }
+    assert_eq!(s.app().windows.len(), 2);
+    // Supprimé depuis le bureau, un document ferme sa fenêtre ; l'autre reste.
+    s.app_mut().delete(vec![beta]);
+    s.idle();
+    s.until("une seule fenêtre", |s| s.app().windows.len() == 1);
+    assert_eq!(s.viewer().unwrap().path, alpha);
+}
+
+#[test]
+fn a_renamed_document_stays_open() {
+    let mut s = Session::start();
+    s.open("alpha");
+    let path = s.docs.join("alpha.pdf");
+    s.app_mut().rename(path, "gamma".into());
+    s.idle();
+    assert_eq!(s.viewer().unwrap().path, s.docs.join("gamma.pdf"));
+}
+
+#[test]
+fn scanned_pages_become_one_document_in_the_current_folder() {
+    let mut s = Session::start();
+    for shade in [0, 120] {
+        let image = image::GrayImage::from_pixel(827, 1169, image::Luma([shade]));
+        let page = pages::scanned_page(image.into(), 100).unwrap();
+        s.app_mut().receive_page(page);
+    }
+    s.ui.run_steps(3);
+    assert!(s.ui.query_by_label("2 pages numérisées.").is_some());
+    s.click("Terminé : enregistrer");
+    s.idle();
+    let made = s.until_file("Numérisation");
+    let doc = pages::open(&made).unwrap();
+    assert_eq!(doc.page_iter().count(), 2);
+    // Une feuille A4, à un point près.
+    let page = doc.get_dictionary(doc.page_iter().next().unwrap()).unwrap();
+    let height = page.get(b"MediaBox").unwrap().as_array().unwrap()[3].as_float().unwrap();
+    assert!((height - 842.0).abs() < 1.0, "{height}");
+    assert!(s.ui.query_by_label("Assistant de capture").is_none());
 }
 
 /// Une fenêtre sans écran, dessinée par `liasse-paint` comme la vraie.
@@ -273,6 +359,7 @@ struct Offscreen {
     app: App,
     partial: (Painter, Vec<u32>),
     whole: (Painter, Vec<u32>),
+    textures: Textures,
     time: f64,
     _dir: tempfile::TempDir,
 }
@@ -287,12 +374,12 @@ impl Offscreen {
         for i in 0..80 {
             sample(&docs.join(format!("document {i}.pdf")), &["facture", "suite"]);
         }
-        Settings { roots: vec![Root { path: docs, color: 0 }], ..Default::default() }.save(dir.path()).unwrap();
+        Settings { roots: vec![Root { path: docs, ..Default::default() }], ..Default::default() }.save(dir.path()).unwrap();
         let ctx = Context::default();
         crate::theme::install(&ctx);
         let app = App::new(&ctx, dir.path().into()).unwrap();
         let screen = || (Painter::default(), vec![0; SIZE.0 * SIZE.1]);
-        Self { ctx, app, partial: screen(), whole: screen(), time: 0.0, _dir: dir }
+        Self { ctx, app, partial: screen(), whole: screen(), textures: Textures::default(), time: 0.0, _dir: dir }
     }
 
     /// Dessine une image des deux façons ; rend le temps de chacune, calculs compris.
@@ -313,14 +400,16 @@ impl Offscreen {
         });
         let interface = start.elapsed();
         let scale = output.pixels_per_point;
+        self.textures.update(&output.textures_delta);
         let times = [(&mut self.partial, true), (&mut self.whole, false)].map(|((painter, pixels), kept)| {
             let start = Instant::now();
             let target = Target { pixels, width: SIZE.0, height: SIZE.1, kept };
-            painter.paint(target, output.shapes.clone(), &output.textures_delta, scale, |shapes| {
+            painter.paint(target, output.shapes.clone(), &self.textures, scale, |shapes| {
                 self.ctx.tessellate(shapes, scale)
             });
             interface + start.elapsed()
         });
+        self.textures.free(&output.textures_delta);
         output.textures_delta.clear();
         times
     }

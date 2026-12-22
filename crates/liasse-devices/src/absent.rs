@@ -1,0 +1,76 @@
+//! Hors de Windows : rien à trouver, rien à commander.
+
+pub mod paperport {
+    use crate::PaperPortFolder;
+
+    pub fn folders() -> Vec<PaperPortFolder> {
+        Vec::new()
+    }
+}
+
+pub mod print {
+    use std::path::Path;
+
+    use anyhow::{Result, bail};
+    use image::RgbImage;
+
+    pub struct Printer;
+
+    pub struct Choice {
+        pub printer: Printer,
+        /// Première et dernière page, à partir de 1.
+        pub range: Option<(u32, u32)>,
+    }
+
+    pub fn choose(_owner: isize, _pages: u32) -> Result<Option<Choice>> {
+        bail!("L'impression demande Windows.")
+    }
+
+    impl Printer {
+        pub fn open(_name: &str) -> Result<Self> {
+            bail!("L'impression demande Windows.")
+        }
+
+        pub fn area(&self) -> [u32; 2] {
+            [1, 1]
+        }
+
+        pub fn start(&mut self, _title: &str, _file: Option<&Path>) -> Result<()> {
+            Ok(())
+        }
+
+        pub fn page(&mut self, _image: &RgbImage) -> Result<()> {
+            Ok(())
+        }
+
+        pub fn finish(self) -> Result<()> {
+            Ok(())
+        }
+    }
+}
+
+pub mod scan {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
+
+    use anyhow::{Result, bail};
+
+    use crate::{ScanSettings, ScannedPage, Scanner};
+
+    pub fn scanners() -> Result<Vec<Scanner>> {
+        Ok(Vec::new())
+    }
+
+    pub fn scan(
+        _id: &str,
+        _settings: ScanSettings,
+        _cancel: &AtomicBool,
+        _page: &mut (dyn FnMut(ScannedPage) -> Result<()> + Send),
+    ) -> Result<()> {
+        bail!("La numérisation demande Windows.")
+    }
+
+    pub fn scan_with_dialog(_id: &str, _owner: isize, _folder: &Path) -> Result<Vec<PathBuf>> {
+        bail!("La numérisation demande Windows.")
+    }
+}

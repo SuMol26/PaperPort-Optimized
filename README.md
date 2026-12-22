@@ -11,14 +11,17 @@ recherche) avec un code et une identité visuelle originaux.
 - **Bureau** : vos dossiers Windows tels quels, en vignettes ou en liste, avec couleurs.
   Un document se glisse dans un dossier pour le déplacer, sur un autre pour les empiler.
 - **Ruban** : les onglets de PaperPort 14, et leurs boutons dans le même ordre.
+- **Dossiers de PaperPort** : ceux d'un PaperPort installé sont retrouvés seuls, sans rien déplacer.
+- **Numérisation** : par le pilote Windows (WIA) du scanner ou du multifonction, vitre ou chargeur.
+- **Impression** : par la fenêtre d'impression de Windows.
 - **Import** : PDF, JPEG, PNG, TIFF (y compris plusieurs pages), BMP, GIF, WebP.
-- **Visionneuse** : zoom, volet des pages, recherche surlignée, PDF protégés en lecture.
+- **Visionneuse** : une fenêtre par document, que sa croix ferme seule ; zoom, volet des pages, recherche surlignée, PDF protégés en lecture.
 - **Pages** : empiler, séparer, déplacer, tourner, insérer, extraire, supprimer.
 - **Annotations** PDF standard : surligneur, crayon, trait, flèche, cadre, texte, note, tampon.
 - **Recherche** dans le contenu de toute la bibliothèque, sans tenir compte des accents.
 - **Annuler** (Ctrl+Z) pour toutes les opérations sur les fichiers.
 
-La numérisation, l'OCR, la retouche d'image et l'impression ne sont pas encore là :
+L'OCR, la retouche d'image et les scanners TWAIN ne sont pas encore là :
 [docs/options.md](docs/options.md) suit chaque option de PaperPort 14.
 
 ## Essayer
@@ -44,6 +47,7 @@ cargo run --release -p liasse-core --example mesures
 ## Organisation
 
 - `crates/liasse-core` : documents, fichiers, rendu, index. Aucune interface.
+- `crates/liasse-devices` : scanners, imprimantes et réglages de PaperPort, par Windows.
 - `crates/liasse-paint` : dessin de la fenêtre par le processeur, sans carte graphique ;
   seules les zones qui changent sont recalculées.
 - `crates/liasse` : interface (egui). `command.rs` liste toutes les commandes ; le ruban,

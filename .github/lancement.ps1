@@ -6,15 +6,26 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 New-Item -ItemType Directory -Force captures, essai/reglages | Out-Null
 $docs = (Resolve-Path essai/documents).Path
 $env:LIASSE_DATA_DIR = (Resolve-Path essai/reglages).Path
-@{ roots = @(@{ path = $docs; color = 0 }); theme = 'Light' } | ConvertTo-Json -Depth 4 |
+# Un PaperPort comme sur un vrai PC : l'application doit retrouver seule ses dossiers.
+$desktops = 'HKCU:\Software\ScanSoft\PaperPort Desktop Group\Desktops'
+$autre = (New-Item -ItemType Directory -Force "$docs/../classeur").FullName
+New-Item -Force "$desktops\Desktop0", "$desktops\Desktop1", "$desktops\Desktop2" | Out-Null
+Set-ItemProperty $desktops DesktopOrder '1,0,2'
+Set-ItemProperty "$desktops\Desktop0" -Name Path -Value "$autre\"
+Set-ItemProperty "$desktops\Desktop0" -Name Name -Value ''
+Set-ItemProperty "$desktops\Desktop1" -Name Path -Value "$docs\"
+Set-ItemProperty "$desktops\Desktop1" -Name Name -Value 'Mes papiers'
+Set-ItemProperty "$desktops\Desktop2" -Name Path -Value 'C:\Dossier disparu\'
+Set-ItemProperty "$desktops\Desktop2" -Name Name -Value 'Disparu'
+@{ theme = 'Light' } | ConvertTo-Json -Depth 4 |
     Set-Content -Encoding utf8NoBOM "$env:LIASSE_DATA_DIR/reglages.json"
 
-function Test-App($name, $arguments) {
+function Test-App($name, $arguments, $document) {
     $start = @{ FilePath = 'paquet/Liasse/liasse.exe'; PassThru = $true }
     if ($arguments) { $start.ArgumentList = $arguments }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $app = Start-Process @start
-    Wait-Window $app | Out-Null
+    $desk = Wait-Window $app
     $opened = $clock.ElapsedMilliseconds
     Start-Sleep -Seconds 12
     $app.Refresh()
@@ -38,10 +49,25 @@ function Test-App($name, $arguments) {
     $line = "| $name | fenêtre en $opened ms | $memory Mo | $cpu % d'un cœur au repos |"
     Write-Host $line
     $line | Add-Content $env:GITHUB_STEP_SUMMARY
-    $app.CloseMainWindow() | Out-Null
+    if ($document) {
+        # La croix du document ne doit fermer que lui.
+        [Fenetre]::Ferme((Wait-Window $app $document))
+        Start-Sleep -Seconds 2
+        $app.Refresh()
+        if ($app.HasExited) { throw "Fermer le document a fermé l'application." }
+        if ([Fenetre]::Trouve($app.Id, $document) -ne 0) { throw 'Le document ne se ferme pas.' }
+        if ([Fenetre]::Trouve($app.Id, 'Liasse') -eq 0) { throw 'Le bureau a disparu.' }
+        Write-Host 'FENÊTRES : le document se ferme seul, le bureau reste.'
+    }
+    [Fenetre]::Ferme($desk)
     if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'La fenêtre ne se ferme pas.' }
 }
 
 "`n### Programme livré`n`n| Écran | Démarrage | Mémoire | Processeur |`n|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
-Test-App 'bureau' $null
-Test-App 'visionneuse' "`"$docs\Document 0001.pdf`""
+Test-App 'bureau' $null $null
+$found = (Get-Content "$env:LIASSE_DATA_DIR/reglages.json" | ConvertFrom-Json).roots | ForEach-Object { "$($_.path)|$($_.name)" }
+if (($found -join ';') -ne "$docs|Mes papiers;$autre|") { throw "Dossiers PaperPort mal retrouvés : $($found -join ';')" }
+Write-Host 'DOSSIERS PAPERPORT : retrouvés, dans leur ordre.'
+Test-App 'visionneuse' "`"$docs\Document 0001.pdf`"" 'Document 0001.pdf — Liasse'
+# Les mesures qui suivent partent d'un PC sans PaperPort.
+Remove-Item -Recurse 'HKCU:\Software\ScanSoft'

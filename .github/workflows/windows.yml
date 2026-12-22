@@ -41,8 +41,16 @@ jobs:
           mkdir pdfium && tar -xzf pdfium.tgz -C pdfium
           echo "LIASSE_PDFIUM_DIR=$(cygpath -w "$PWD/pdfium/bin")" >> "$GITHUB_ENV"
 
+      - name: Imprimante PDF de Windows
+        shell: pwsh
+        continue-on-error: true
+        run: Enable-WindowsOptionalFeature -Online -NoRestart -FeatureName Printing-PrintToPDFServices-Features
+
       - name: Tests
         run: cargo test --workspace --locked
+
+      - name: Scanners et impression
+        run: cargo test -p liasse-devices --locked -- --nocapture
 
       - name: Compilation
         run: cargo build --release --locked

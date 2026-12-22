@@ -7,25 +7,27 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use egui::{Align, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui};
+use egui::{Align, Context, Frame, Key, Layout, Margin, Panel, RichText, Ui, ViewportBuilder, ViewportCommand, ViewportId};
 use egui_phosphor::regular as ph;
 use liasse_core::annot;
-use liasse_core::engine::{Engine, Event, SearchQuery};
+use liasse_core::engine::{Engine, Event, PageKey, SearchQuery, ThumbKey};
 use liasse_core::index::{Hit, Matching};
 use liasse_core::library::{self, Change, History, Kind, NewFile, Stamp};
 use liasse_core::pages::{self, Info};
+use liasse_devices::{PaperPortFolder, paperport};
 
-use crate::command::{Command, DESKTOP_TABS, Entry, MAIN_MENU, Tab, TabSpec, VIEWER_TABS};
+use crate::command::{Command, DESKTOP_TABS, Entry, MAIN_MENU, Tab, TabSpec, VIEWER_MENU, VIEWER_QUICK, VIEWER_TABS};
 use crate::desktop::Desktop;
 use crate::dialog::{Dialog, TextTarget};
 use crate::scan::{Listing, Request, Scanner};
-use crate::settings::{Root, Settings, SortBy, ThemeChoice, ViewMode};
+use crate::devices::{Capture, News, Scanners};
+use crate::settings::{Pane, QUICK, Root, Settings, SortBy, ThemeChoice, ViewMode, paperport_folder};
 use crate::theme;
 use crate::viewer::{Tool, Viewer, Zoom};
-use crate::widgets::{ThumbStore, main_menu_button, menu_choice, menu_item, quick_button, ribbon_button, ribbon_menu};
+use crate::widgets::{ThumbStore, app_icon, main_menu_button, menu_choice, menu_item, quick_button, ribbon_button, ribbon_menu};
 
 /// Tailles proposées pour toute l'interface.
-const SCALES: [f32; 4] = [1.0, 1.15, 1.3, 1.5];
+pub const SCALES: [f32; 4] = [1.0, 1.15, 1.3, 1.5];
 
 /// Résultat d'une opération sur les fichiers.
 #[derive(Default)]
@@ -33,15 +35,49 @@ pub struct Done {
     /// Éléments à sélectionner ensuite.
     pub select: Vec<PathBuf>,
     pub message: Option<String>,
-    /// Le document ouvert a changé de chemin.
-    pub moved: Option<(PathBuf, PathBuf)>,
+    /// Documents ou dossiers qui ont changé de chemin.
+    pub moved: Vec<(PathBuf, PathBuf)>,
     /// L'ordre des pages a changé : les rendus gardés ne valent plus rien.
     pub pages_changed: bool,
 }
 
 enum Message {
     Done(Result<Done, String>, Option<String>),
-    Picked(Picked),
+    /// Réponse, et fenêtre qui l'attendait.
+    Picked(ViewportId, Picked),
+    PaperPort(Vec<PaperPortFolder>),
+    Device(News),
+}
+
+/// Boîte aux lettres des autres fils : chaque message réveille l'interface.
+#[derive(Clone)]
+pub struct Post {
+    outbox: Sender<Message>,
+    ctx: Context,
+}
+
+impl Post {
+    fn send(&self, message: Message) {
+        let _ = self.outbox.send(message);
+        self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    pub fn device(&self, news: News) {
+        self.send(Message::Device(news));
+    }
+}
+
+/// Un document ouvert, dans sa propre fenêtre.
+pub struct DocWindow {
+    pub id: ViewportId,
+    /// Prêtés à `App` pendant que la fenêtre se dessine.
+    pub viewer: Option<Viewer>,
+    tab: Tab,
+    dialog: Option<Dialog>,
+    /// Ce que la fenêtre attend du moteur.
+    pages: Vec<PageKey>,
+    thumbs: Vec<ThumbKey>,
+    builder: ViewportBuilder,
 }
 
 /// Réponse d'une fenêtre de choix de fichiers du système.
@@ -63,6 +99,8 @@ struct Toast {
     text: String,
     error: bool,
     until: f64,
+    /// Fenêtre où le montrer.
+    window: ViewportId,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,6 +123,7 @@ pub struct SearchState {
 }
 
 pub struct App {
+    pub ctx: Context,
     pub engine: Arc<Engine>,
     pub settings: Settings,
     saved: Settings,
@@ -93,15 +132,30 @@ pub struct App {
     pub listings: HashMap<PathBuf, Listing>,
     pub thumbs: ThumbStore,
     pub desktop: Desktop,
+    pub windows: Vec<DocWindow>,
+    opened: u64,
+    /// Document donné au démarrage.
+    first: Option<PathBuf>,
+    /// Document de la fenêtre en train de se dessiner. `None` au bureau.
     pub viewer: Option<Viewer>,
+    /// Fenêtre en train de se dessiner, et son identifiant pour Windows.
+    pub active: ViewportId,
+    pub handle: isize,
+    wanted: Vec<ThumbKey>,
     pub search: SearchState,
     pub dialog: Option<Dialog>,
     pub tab: Tab,
     history: Arc<Mutex<History>>,
     undo_label: Option<String>,
     pub busy: Option<String>,
+    /// Fenêtre d'où vient l'opération en cours.
+    owner: ViewportId,
     inbox: Receiver<Message>,
-    outbox: Sender<Message>,
+    pub post: Post,
+    pub scanners: Scanners,
+    pub capture: Option<Capture>,
+    pub printing: Option<String>,
+    icon: Arc<egui::IconData>,
     toasts: Vec<Toast>,
     clipboard: Option<Clipboard>,
     indexing: usize,
@@ -109,29 +163,42 @@ pub struct App {
     /// Ce qui dessine la fenêtre, pour l'indiquer dans « À propos ».
     pub graphics: String,
     /// Durées d'images entières, en millisecondes : « À propos » les demande à la fenêtre.
-    pub redraws: Option<Vec<f64>>,
+    pub redraws: Option<(ViewportId, Vec<f64>)>,
 }
 
 impl App {
     pub fn new(ctx: &Context, data: PathBuf) -> Result<Self> {
         let repaint = ctx.clone();
-        let engine = Arc::new(Engine::start(&data, move || repaint.request_repaint())?);
+        let engine = Arc::new(Engine::start(&data, move || repaint.request_repaint_of(ViewportId::ROOT))?);
         let repaint = ctx.clone();
-        let scanner = Scanner::start(move || repaint.request_repaint());
+        let scanner = Scanner::start(move || repaint.request_repaint_of(ViewportId::ROOT));
         let mut settings = Settings::load(&data);
+        let mut known = paperport::folders();
+        if known.is_empty() {
+            known.extend(paperport_folder().map(|path| PaperPortFolder { name: String::new(), path }));
+        }
         if settings.roots.is_empty()
+            && known.is_empty()
             && let Some(documents) = dirs::document_dir()
         {
             let path = documents.join("Liasse");
             if std::fs::create_dir_all(&path).is_ok() {
-                settings.roots.push(Root { path, color: 0 });
+                settings.roots.push(Root { path, ..Default::default() });
             }
         }
         let undo = data.join("annulation");
         purge_old_backups(&undo);
         let history = History::new(undo.join(std::process::id().to_string()))?;
         let (outbox, inbox) = unbounded();
+        let post = Post { outbox, ctx: ctx.clone() };
+        let answer = post.clone();
+        // Un dossier sur un réseau absent peut faire attendre plusieurs secondes.
+        std::thread::spawn(move || {
+            known.retain(|folder| folder.path.is_dir());
+            answer.send(Message::PaperPort(known));
+        });
         let mut app = Self {
+            ctx: ctx.clone(),
             engine,
             saved: settings.clone(),
             desktop: Desktop::default(),
@@ -140,15 +207,26 @@ impl App {
             scanner,
             listings: HashMap::new(),
             thumbs: ThumbStore::default(),
+            windows: Vec::new(),
+            opened: 0,
+            first: None,
             viewer: None,
+            active: ViewportId::ROOT,
+            handle: 0,
+            wanted: Vec::new(),
             search: SearchState::default(),
             dialog: None,
             tab: Tab::Desktop,
             history: Arc::new(Mutex::new(history)),
             undo_label: None,
             busy: None,
+            owner: ViewportId::ROOT,
             inbox,
-            outbox,
+            post,
+            scanners: Scanners::default(),
+            capture: None,
+            printing: None,
+            icon: Arc::new(app_icon()),
             toasts: Vec::new(),
             clipboard: None,
             indexing: 0,
@@ -166,15 +244,20 @@ impl App {
     }
 
     pub fn with_document(mut self, path: Option<OsString>) -> Self {
-        if let Some(path) = path.map(PathBuf::from).filter(|p| p.is_file()) {
+        self.first = path.map(PathBuf::from).filter(|p| p.is_file());
+        self
+    }
+
+    /// Ouvre le document donné au démarrage, une fois le bureau affiché.
+    pub fn open_first(&mut self) {
+        if let Some(path) = self.first.take() {
             self.open(path);
         }
-        self
     }
 
     pub fn toast(&mut self, text: impl Into<String>, error: bool) {
         let until = self.now + if error { 9.0 } else { 4.0 };
-        self.toasts.push(Toast { text: text.into(), error, until });
+        self.toasts.push(Toast { text: text.into(), error, until, window: self.active });
     }
 
     pub fn go_to(&mut self, folder: PathBuf) {
@@ -183,19 +266,70 @@ impl App {
         self.search.text.clear();
     }
 
-    pub fn open(&mut self, path: PathBuf) {
+    /// Ouvre un document dans une nouvelle fenêtre, ou ramène devant celle qui le montre déjà.
+    /// Depuis la fenêtre d'un document, le nouveau prend sa place.
+    pub fn open(&mut self, path: PathBuf) -> Option<&mut Viewer> {
         if !Kind::of(&path).viewable() {
             self.open_external(&path);
-            return;
+            return None;
         }
-        match Stamp::of(&path) {
-            Ok(stamp) => {
-                self.engine.open(path.clone(), stamp, None);
-                self.viewer = Some(Viewer::new(path, stamp));
-                self.tab = Tab::Page;
+        let shown = |w: &DocWindow| w.viewer.as_ref().is_some_and(|v| v.path == path);
+        if let Some(window) = self.windows.iter().position(shown) {
+            let window = &mut self.windows[window];
+            self.ctx.send_viewport_cmd_to(window.id, ViewportCommand::Focus);
+            self.ctx.request_repaint_of(ViewportId::ROOT);
+            let viewer = window.viewer.as_mut()?;
+            viewer.closing = false;
+            return Some(viewer);
+        }
+        let stamp = match Stamp::of(&path) {
+            Ok(stamp) => stamp,
+            Err(e) => {
+                self.toast(format!("Impossible d'ouvrir ce document : {e}"), true);
+                return None;
             }
-            Err(e) => self.toast(format!("Impossible d'ouvrir ce document : {e}"), true),
+        };
+        self.engine.open(path.clone(), stamp, None);
+        let viewer = Viewer::new(path, stamp);
+        if self.viewer.is_some() {
+            return Some(self.viewer.insert(viewer));
         }
+        self.opened += 1;
+        let place = self.settings.document_window;
+        let builder = ViewportBuilder::default()
+            .with_app_id("liasse")
+            .with_icon(self.icon.clone())
+            .with_min_inner_size([640.0, 420.0])
+            .with_inner_size(place.size)
+            .with_maximized(place.maximized);
+        self.windows.push(DocWindow {
+            id: ViewportId::from_hash_of(("document", self.opened)),
+            viewer: Some(viewer),
+            tab: Tab::Page,
+            dialog: None,
+            pages: Vec::new(),
+            thumbs: Vec::new(),
+            builder,
+        });
+        self.ctx.request_repaint_of(ViewportId::ROOT);
+        self.windows.last_mut()?.viewer.as_mut()
+    }
+
+    fn viewers(&self) -> impl Iterator<Item = &Viewer> {
+        self.viewer.iter().chain(self.windows.iter().filter_map(|w| w.viewer.as_ref()))
+    }
+
+    fn viewers_mut(&mut self) -> impl Iterator<Item = &mut Viewer> {
+        self.viewer.iter_mut().chain(self.windows.iter_mut().filter_map(|w| w.viewer.as_mut()))
+    }
+
+    fn toggle_pane(&mut self, pane: Pane) {
+        self.settings.pane = if self.settings.pane == pane { Pane::None } else { pane };
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        self.settings.interface_scale = scale;
+        self.ctx.set_zoom_factor(scale);
     }
 
     fn open_external(&mut self, path: &Path) {
@@ -216,7 +350,8 @@ impl App {
             return;
         }
         self.busy = Some(label.to_owned());
-        let (engine, history, outbox) = (self.engine.clone(), self.history.clone(), self.outbox.clone());
+        self.owner = self.active;
+        let (engine, history, post) = (self.engine.clone(), self.history.clone(), self.post.clone());
         std::thread::spawn(move || {
             for path in &touched {
                 engine.release(path);
@@ -225,15 +360,15 @@ impl App {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut history)))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("l'opération a échoué")))
                 .map_err(|e| format!("{e:#}"));
-            let _ = outbox.send(Message::Done(result, history.undo_label().map(str::to_owned)));
+            post.send(Message::Done(result, history.undo_label().map(str::to_owned)));
         });
     }
 
     fn pick(&self, choose: impl FnOnce() -> Option<Picked> + Send + 'static) {
-        let outbox = self.outbox.clone();
+        let (post, window) = (self.post.clone(), self.active);
         std::thread::spawn(move || {
             if let Some(picked) = choose() {
-                let _ = outbox.send(Message::Picked(picked));
+                post.send(Message::Picked(window, picked));
             }
         });
     }
@@ -259,7 +394,12 @@ impl App {
         let pages = viewer.map_or(0, Viewer::page_count);
         match command {
             Import | NewFolder => self.desktop.folder.is_some() && self.viewer.is_none(),
-            AddRoot | Refresh | ToggleFolders | ToggleTheme | Enlarge | About | Quit | ManageFolders => true,
+            AddRoot | Refresh | ToggleTheme | Enlarge | About | Quit | ManageFolders => true,
+            ToggleFolders | ScanSettings | ShowPages | Options => self.viewer.is_none(),
+            ScanNow => self.viewer.is_none() && self.desktop.folder.is_some() && self.capture.is_none(),
+            Print => {
+                settled && !targets.is_empty() && kinds.iter().all(|k| k.viewable()) && self.printing.is_none()
+            }
             ViewThumbnails | ViewDetails | View | Arrange | SortName | SortSize | SortKind | SortDate => {
                 self.viewer.is_none()
             }
@@ -275,7 +415,7 @@ impl App {
             SelectAll => self.viewer.is_none(),
             Find => true,
             Open => one && self.viewer.is_none(),
-            OpenExternal | Reveal => one,
+            OpenExternal | OpenWith | Reveal => one,
             Rename => settled && one,
             Properties => settled && one_pdf,
             Duplicate | Delete => settled && !targets.is_empty(),
@@ -283,7 +423,7 @@ impl App {
             Unstack => settled && one_pdf,
             ToPdf => !kinds.is_empty() && kinds.iter().all(|&k| k == Kind::Image),
             RotateLeft | RotateRight | Rotate180 => (settled && editable) || (self.viewer.is_none() && one_pdf),
-            Back => self.viewer.is_some(),
+            Back | Close => self.viewer.is_some(),
             PreviousPage | NextPage | ZoomIn | ZoomOut | FitWidth | FitHeight | FitPage | ActualSize | GoToPage
             | FirstPage | LastPage | PageNumber => viewer.is_some(),
             MovePageUp | MovePageDown | DeletePages => settled && editable && pages > 1,
@@ -300,7 +440,9 @@ impl App {
         match command {
             Command::ViewThumbnails => self.settings.view == ViewMode::Thumbnails,
             Command::ViewDetails => self.settings.view == ViewMode::Details,
-            Command::ToggleFolders => self.settings.show_folders,
+            Command::ToggleFolders => self.settings.pane == Pane::Folders,
+            Command::ScanSettings => self.settings.pane == Pane::Scan,
+            Command::ShowPages => self.settings.pane == Pane::Pages,
             Command::SortName => self.settings.sort == SortBy::Name,
             Command::SortSize => self.settings.sort == SortBy::Size,
             Command::SortKind => self.settings.sort == SortBy::Kind,
@@ -342,7 +484,7 @@ impl App {
                 rfd::FileDialog::new().set_title("Ajouter un dossier").pick_folder().map(Picked::Root)
             }),
             Undo => {
-                let open: Vec<_> = self.viewer.iter().map(|v| v.path.clone()).collect();
+                let open: Vec<_> = self.viewers().map(|v| v.path.clone()).collect();
                 self.run("Annulation", open, |history| {
                     let label = history.undo()?;
                     Ok(Done {
@@ -402,20 +544,30 @@ impl App {
             PageNumber => self.dialog = Some(Dialog::PageNumber { number: String::new() }),
             PreviousItem | NextItem => {
                 let path = self.desktop.neighbour(&targets[0], command == NextItem);
-                let tab = self.tab;
-                self.close_viewer();
-                match path {
-                    // Des annotations finissent de s'écrire : on reste sur ce document.
-                    Some(path) if self.viewer.is_none() => {
-                        self.open(path);
-                        self.tab = tab;
-                    }
-                    _ => {}
+                // Des annotations finissent de s'écrire : on reste sur ce document.
+                let settled = self.viewer.as_ref().is_some_and(|v| v.edits.is_empty());
+                if let Some(path) = path.filter(|_| settled) {
+                    self.open(path);
                 }
             }
             ViewThumbnails => self.settings.view = ViewMode::Thumbnails,
             ViewDetails => self.settings.view = ViewMode::Details,
-            ToggleFolders => self.settings.show_folders ^= true,
+            ToggleFolders => self.toggle_pane(Pane::Folders),
+            ScanSettings => {
+                self.toggle_pane(Pane::Scan);
+                if self.settings.pane == Pane::Scan {
+                    self.find_scanners(false);
+                }
+            }
+            ShowPages => self.toggle_pane(Pane::Pages),
+            ScanNow => self.scan_now(),
+            Print => self.print(targets),
+            OpenWith => {
+                if let Err(e) = open_with(&targets[0]) {
+                    self.toast(format!("Windows n'a pas pu proposer de programme : {e}"), true);
+                }
+            }
+            Options => self.dialog = Some(Dialog::Options),
             ToggleTheme => {
                 self.settings.theme = match ctx.theme() {
                     egui::Theme::Light => ThemeChoice::Dark,
@@ -425,16 +577,17 @@ impl App {
             }
             Enlarge => {
                 let next = SCALES.into_iter().find(|&s| s > self.settings.interface_scale + 0.01);
-                self.settings.interface_scale = next.unwrap_or(SCALES[0]);
-                ctx.set_zoom_factor(self.settings.interface_scale);
+                self.set_scale(next.unwrap_or(SCALES[0]));
                 self.toasts.retain(|t| t.error);
                 self.toast(format!("Taille de l'affichage : {:.0} %", self.settings.interface_scale * 100.0), false);
             }
             About => {
                 self.dialog = Some(Dialog::About);
-                self.redraws = Some(Vec::new());
+                self.redraws = Some((self.active, Vec::new()));
             }
-            Open => self.open(targets[0].clone()),
+            Open => {
+                self.open(targets[0].clone());
+            }
             OpenExternal => self.open_external(&targets[0]),
             Reveal => {
                 if let Err(e) = reveal(&targets[0]) {
@@ -461,16 +614,11 @@ impl App {
                 }
                 Ok(Done { select, ..Default::default() })
             }),
-            Delete => {
-                if self.viewer.is_some() {
-                    self.close_viewer();
-                }
-                self.delete(targets);
-            }
+            // Son document disparu, la fenêtre se ferme : voir `finish`.
+            Delete => self.delete(targets),
             SelectAll => self.desktop.select_all(),
             Stack => self.stack(targets),
             Unstack => {
-                self.close_viewer();
                 let path = targets[0].clone();
                 self.run("Séparation", targets, move |history| {
                     let parts = pages::unstack(&path)?;
@@ -519,7 +667,8 @@ impl App {
                     pages::rotate(path, &pages, degrees)
                 });
             }
-            Back => self.close_viewer(),
+            Back => ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus),
+            Close => ctx.send_viewport_cmd(ViewportCommand::Close),
             Find => match &mut self.viewer {
                 Some(viewer) => viewer.open_find(),
                 None => self.search.focus = true,
@@ -652,9 +801,11 @@ impl App {
 
     pub fn move_items(&mut self, paths: Vec<PathBuf>, folder: PathBuf) {
         self.run("Déplacement", paths.clone(), move |history| {
-            let moved = history.move_to(&paths, &folder)?;
+            let targets = history.move_to(&paths, &folder)?;
             let message = format!("Déplacé vers « {} ».", library::name_of(&folder));
-            Ok(Done { message: (!moved.is_empty()).then_some(message), ..Default::default() })
+            let message = (!targets.is_empty()).then_some(message);
+            let leaving = paths.into_iter().filter(|p| p.parent() != Some(&folder));
+            Ok(Done { message, moved: leaving.zip(targets).collect(), ..Default::default() })
         });
     }
 
@@ -682,7 +833,7 @@ impl App {
     pub fn rename(&mut self, path: PathBuf, name: String) {
         self.run("Renommage", vec![path.clone()], move |history| {
             let target = history.rename(&path, name.trim())?;
-            Ok(Done { select: vec![target.clone()], moved: Some((path, target)), ..Default::default() })
+            Ok(Done { select: vec![target.clone()], moved: vec![(path, target)], ..Default::default() })
         });
     }
 
@@ -714,35 +865,32 @@ impl App {
         }
     }
 
-    /// Écrit les annotations posées depuis la dernière écriture, en une fois.
+    /// Écrit les annotations posées depuis la dernière écriture, une fenêtre à la fois.
     fn flush_annotations(&mut self) {
         if self.busy.is_some() {
             return;
         }
-        let Some(viewer) = &mut self.viewer else { return };
-        if viewer.edits.is_empty() || !viewer.ready() {
+        let waiting = |v: &&mut Viewer| !v.edits.is_empty() && v.ready();
+        let Some((id, viewer)) =
+            self.windows.iter_mut().find_map(|w| Some((w.id, w.viewer.as_mut().filter(waiting)?)))
+        else {
             return;
-        }
+        };
         let edits = std::mem::take(&mut viewer.edits);
         let path = viewer.path.clone();
+        self.active = id;
         self.run("Enregistrement", vec![path.clone()], move |history| {
             let bytes = annot::apply(&path, &edits)?;
             history.replace("Annoter", &path, &bytes)?;
             Ok(Done::default())
         });
+        self.active = ViewportId::ROOT;
     }
 
-    pub fn close_viewer(&mut self) {
-        if let Some(viewer) = &mut self.viewer
-            && !viewer.edits.is_empty()
-        {
-            // Des annotations restent à écrire : `finish` refermera ensuite.
+    /// La fenêtre a été fermée. Ses dernières annotations restent à écrire : voir `logic`.
+    pub fn close_window(&mut self, id: ViewportId) {
+        if let Some(viewer) = self.windows.iter_mut().find(|w| w.id == id).and_then(|w| w.viewer.as_mut()) {
             viewer.closing = true;
-            return;
-        }
-        if let Some(viewer) = self.viewer.take() {
-            self.desktop.select_only(viewer.path);
-            self.tab = Tab::Desktop;
         }
     }
 
@@ -751,7 +899,7 @@ impl App {
         self.engine.sync(self.settings.root_paths());
     }
 
-    fn apply_theme(&self, ctx: &Context) {
+    pub fn apply_theme(&self, ctx: &Context) {
         ctx.set_theme(match self.settings.theme {
             ThemeChoice::System => egui::ThemePreference::System,
             ThemeChoice::Light => egui::ThemePreference::Light,
@@ -760,20 +908,61 @@ impl App {
     }
 
     pub fn add_root(&mut self, path: PathBuf) {
+        self.settings.dismissed.retain(|p| *p != path);
         if self.settings.roots.iter().any(|r| r.path == path) {
             self.toast("Ce dossier est déjà affiché.", false);
         } else {
             let color = (self.settings.roots.len() % theme::FOLDERS.len()) as u8;
-            self.settings.roots.push(Root { path: path.clone(), color });
+            self.settings.roots.push(Root { path: path.clone(), color, ..Default::default() });
             self.engine.sync(self.settings.root_paths());
         }
         self.go_to(path);
     }
 
+    /// Le dossier reste sur le disque.
+    pub fn remove_root(&mut self, index: usize) {
+        let root = self.settings.roots.remove(index);
+        self.settings.dismissed.push(root.path);
+        self.engine.sync(self.settings.root_paths());
+    }
+
+    /// Ajoute les dossiers de PaperPort qui ne sont pas encore affichés.
+    fn add_paperport_folders(&mut self, folders: Vec<PaperPortFolder>) {
+        let known = |s: &Settings, path: &PathBuf| s.dismissed.contains(path) || s.roots.iter().any(|r| r.path == *path);
+        let news: Vec<_> = folders.into_iter().filter(|f| !known(&self.settings, &f.path)).collect();
+        let Some(first) = news.first().map(|f| f.path.clone()) else { return };
+        // Le dossier créé d'office par une version précédente n'a plus d'utilité s'il est vide.
+        if let Some(own) = dirs::document_dir().map(|d| d.join("Liasse"))
+            && std::fs::read_dir(&own).is_ok_and(|mut content| content.next().is_none())
+        {
+            self.settings.roots.retain(|r| r.path != own);
+        }
+        let count = news.len();
+        for folder in news {
+            let color = (self.settings.roots.len() % theme::FOLDERS.len()) as u8;
+            self.settings.roots.push(Root { path: folder.path, color, name: folder.name });
+        }
+        self.engine.sync(self.settings.root_paths());
+        self.go_to(first);
+        self.toast(
+            if count > 1 { format!("{count} dossiers de PaperPort retrouvés.") } else { "Dossier de PaperPort retrouvé.".into() },
+            false,
+        );
+    }
+
     fn receive(&mut self, ctx: &Context) {
+        let mut news = false;
         while let Some(event) = self.engine.poll() {
+            news = true;
             match event {
-                Event::Thumb { key, image, pages } => self.thumbs.put(ctx, key, image, pages),
+                Event::Thumb { key, image, pages } => {
+                    // Livrée : aucune fenêtre ne doit la redemander.
+                    self.wanted.retain(|k| *k != key);
+                    for window in &mut self.windows {
+                        window.thumbs.retain(|k| *k != key);
+                    }
+                    self.thumbs.put(ctx, key, image, pages);
+                }
                 Event::Indexing { left } => self.indexing = left,
                 Event::Search { query, hits } => {
                     if self.search.sent.as_ref().is_some_and(|q| q.text == query) {
@@ -796,26 +985,36 @@ impl App {
                     }
                 }
                 other => {
-                    if let Event::Opened { path, result, .. } = &other
-                        && let Some(Dialog::Properties { path: wanted, info }) = &mut self.dialog
-                        && path == wanted
-                        && info.is_none()
-                    {
-                        match result {
-                            Ok(doc) => *info = Some(doc.info.clone()),
-                            Err(_) => {
-                                self.dialog = None;
-                                self.toast("Les propriétés de ce document ne sont pas modifiables.", true);
+                    if let Event::Opened { path, result, .. } = &other {
+                        let mut refused = false;
+                        for dialog in std::iter::once(&mut self.dialog).chain(self.windows.iter_mut().map(|w| &mut w.dialog)) {
+                            let Some(Dialog::Properties { path: wanted, info: info @ None }) = dialog else { continue };
+                            if path != wanted {
+                                continue;
+                            }
+                            match result {
+                                Ok(doc) => *info = Some(doc.info.clone()),
+                                Err(_) => (*dialog, refused) = (None, true),
                             }
                         }
+                        if refused {
+                            self.toast("Les propriétés de ce document ne sont pas modifiables.", true);
+                        }
                     }
-                    if let Some(viewer) = &mut self.viewer {
+                    if let Event::Page { key, .. } = &other {
+                        for window in &mut self.windows {
+                            window.pages.retain(|k| k != key);
+                        }
+                    }
+                    // Un document n'est jamais dans deux fenêtres.
+                    if let Some(viewer) = self.viewers_mut().find(|v| Some(v.path.as_path()) == path_of(&other)) {
                         viewer.receive(ctx, other);
                     }
                 }
             }
         }
         while let Ok((path, listing)) = self.scanner.listings.try_recv() {
+            news = true;
             if self.desktop.folder.as_ref() == Some(&path) {
                 let changed = self.listings.get(&path).is_some_and(|old| old != &listing);
                 self.desktop.set_items(&listing, &self.settings);
@@ -827,15 +1026,32 @@ impl App {
             self.listings.insert(path, listing);
         }
         while let Ok(message) = self.inbox.try_recv() {
+            news = true;
             match message {
-                Message::Done(result, undo) => self.finish(result, undo),
-                Message::Picked(Picked::Import(folder, files)) => self.import(files, folder),
-                Message::Picked(Picked::CopyTo(files, folder)) => self.import(files, folder),
-                Message::Picked(Picked::MoveTo(files, folder)) => self.move_items(files, folder),
-                Message::Picked(Picked::Root(path)) => self.add_root(path),
-                Message::Picked(Picked::Insert(path, at, file)) => {
-                    self.edit_pages(path, "Insérer des pages", move |path| pages::insert_file(path, &file, at));
+                Message::Done(result, undo) => {
+                    // Les messages vont à la fenêtre qui a demandé l'opération.
+                    self.active = self.owner;
+                    self.finish(result, undo);
                 }
+                Message::Picked(window, picked) => {
+                    self.active = window;
+                    match picked {
+                        Picked::Import(folder, files) | Picked::CopyTo(files, folder) => self.import(files, folder),
+                        Picked::MoveTo(files, folder) => self.move_items(files, folder),
+                        Picked::Root(path) => self.add_root(path),
+                        Picked::Insert(path, at, file) => {
+                            self.edit_pages(path, "Insérer des pages", move |path| pages::insert_file(path, &file, at));
+                        }
+                    }
+                }
+                Message::PaperPort(folders) => self.add_paperport_folders(folders),
+                Message::Device(news) => self.device_news(news),
+            }
+            self.active = ViewportId::ROOT;
+        }
+        if news {
+            for window in &self.windows {
+                ctx.request_repaint_of(window.id);
             }
         }
     }
@@ -846,45 +1062,49 @@ impl App {
         let mut done = match result {
             Ok(done) => done,
             Err(e) => {
-                self.toast(e, true);
-                if let Some(viewer) = &mut self.viewer {
+                self.toast(&e, true);
+                let owner = self.owner;
+                if let Some(viewer) = self.windows.iter_mut().find(|w| w.id == owner).and_then(|w| w.viewer.as_mut()) {
                     viewer.pending.clear();
                 }
+                self.capture_saved(Err(e));
                 Done::default()
             }
         };
+        if self.capture.as_ref().is_some_and(|c| c.saving) {
+            self.capture_saved(Ok(()));
+        }
         if let Some(message) = done.message.take() {
             self.toast(message, false);
         }
         if !done.select.is_empty() {
             self.desktop.select_later(std::mem::take(&mut done.select));
         }
-        if let Some((from, to)) = done.moved {
+        for (from, to) in &done.moved {
             // Un dossier affiché, ou l'un de ses parents, a pu être renommé.
-            if let Some(rest) = self.desktop.folder.as_ref().and_then(|f| f.strip_prefix(&from).ok()) {
-                let folder = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
+            if let Some(folder) = self.desktop.folder.as_ref().and_then(|f| relocated(f, from, to)) {
                 self.go_to(folder);
             }
-            if let Some(viewer) = self.viewer.as_mut().filter(|v| v.path == from) {
-                viewer.path = to;
+            for viewer in self.viewers_mut() {
+                if let Some(path) = relocated(&viewer.path, from, to) {
+                    viewer.path = path;
+                }
             }
         }
-        if let Some(viewer) = &mut self.viewer {
+        let engine = self.engine.clone();
+        self.windows.retain_mut(|window| {
+            let Some(viewer) = &mut window.viewer else { return false };
             match Stamp::of(&viewer.path) {
                 Ok(stamp) if stamp != viewer.stamp => {
                     viewer.reload(stamp, done.pages_changed);
-                    self.engine.open(viewer.path.clone(), stamp, None);
+                    engine.open(viewer.path.clone(), stamp, None);
+                    true
                 }
-                Ok(_) => {}
-                Err(_) => {
-                    self.viewer = None;
-                    self.tab = Tab::Desktop;
-                }
+                Ok(_) => true,
+                // Supprimé, ou réuni avec un autre.
+                Err(_) => false,
             }
-            if self.viewer.as_ref().is_some_and(|v| v.closing && v.edits.is_empty()) {
-                self.close_viewer();
-            }
-        }
+        });
         self.refresh();
     }
 
@@ -913,7 +1133,7 @@ impl App {
         let typing = ctx.memory(|m| m.focused().is_some()) && ctx.egui_wants_keyboard_input();
         for (command, shortcut) in Command::with_shortcuts() {
             // Pendant une saisie, seules les commandes qui ne touchent pas au texte répondent.
-            if typing && !matches!(command, Command::Find | Command::Refresh | Command::ToggleFolders) {
+            if typing && !matches!(command, Command::Find | Command::Refresh | Command::ToggleFolders | Command::ScanNow | Command::Close) {
                 continue;
             }
             // Dans la visionneuse, Suppr efface l'annotation choisie, jamais le document.
@@ -927,8 +1147,7 @@ impl App {
         }
         if !typing && ctx.input(|i| i.key_pressed(Key::Escape)) {
             match self.viewer.as_mut().map(Viewer::escape) {
-                Some(true) => {}
-                Some(false) => self.close_viewer(),
+                Some(_) => {}
                 None => self.search.text.clear(),
             }
         }
@@ -963,7 +1182,8 @@ impl App {
         let mut run = None;
         ui.horizontal(|ui| {
             main_menu_button(ui, |ui| {
-                for (i, group) in MAIN_MENU.iter().enumerate() {
+                let menu = if self.viewer.is_some() { VIEWER_MENU } else { MAIN_MENU };
+                for (i, group) in menu.iter().enumerate() {
                     if i > 0 {
                         ui.separator();
                     }
@@ -974,10 +1194,14 @@ impl App {
                     }
                 }
             });
-            if self.viewer.is_some() && quick_button(ui, Command::Back, true).clicked() {
-                run = Some(Command::Back);
-            }
-            for &command in &self.settings.quick {
+            let quick: Vec<_> = if self.viewer.is_some() {
+                // Celui de PaperPort, puis ce que la personne a ajouté.
+                let added = self.settings.quick.iter().filter(|c| !QUICK.contains(c) && !VIEWER_QUICK.contains(c));
+                VIEWER_QUICK.iter().chain(added).copied().collect()
+            } else {
+                self.settings.quick.clone()
+            };
+            for command in quick {
                 let mut response = quick_button(ui, command, self.enabled(command));
                 if command == Command::Undo
                     && let Some(label) = &self.undo_label
@@ -1140,7 +1364,9 @@ impl App {
                     let slider = ui.add(slider).on_hover_text("Taille des vignettes");
                     slider.widget_info(|| egui::WidgetInfo::slider(true, size, "Taille des vignettes"));
                 }
-                if let Some(busy) = &self.busy {
+                if let Some(printing) = &self.printing {
+                    ui.label(RichText::new(printing).strong());
+                } else if let Some(busy) = &self.busy {
                     // Pas d'animation : elle redessinerait la fenêtre sans arrêt.
                     ui.label(RichText::new(format!("{busy} en cours…")).strong());
                 } else if self.indexing > 0 {
@@ -1153,7 +1379,13 @@ impl App {
     fn show_toasts(&mut self, ctx: &Context) {
         let now = self.now;
         self.toasts.retain(|t| t.until > now);
-        let Some(next) = self.toasts.iter().map(|t| t.until - now).reduce(f64::min) else { return };
+        // Le message d'une fenêtre fermée passe au bureau.
+        let (active, windows) = (self.active, &self.windows);
+        let here = |t: &Toast| match active {
+            ViewportId::ROOT => !windows.iter().any(|w| w.id == t.window),
+            _ => t.window == active,
+        };
+        let Some(next) = self.toasts.iter().filter(|t| here(t)).map(|t| t.until - now).reduce(f64::min) else { return };
         ctx.request_repaint_after_secs(next as f32 + 0.05);
         let p = theme::palette(ctx);
         let mut closed = None;
@@ -1161,7 +1393,7 @@ impl App {
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -42.0])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                for (i, toast) in self.toasts.iter().enumerate() {
+                for (i, toast) in self.toasts.iter().enumerate().filter(|(_, t)| here(t)) {
                     let frame = Frame::popup(ui.style()).fill(if toast.error { p.raised } else { p.text });
                     frame.show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -1193,21 +1425,93 @@ impl App {
     }
 }
 
-/// Appelé par la fenêtre, voir `window.rs`.
+/// Appelé par les fenêtres, voir `window.rs`.
 impl App {
-    /// Avant chaque image : réponses des autres fils, raccourcis.
+    /// Avant chaque image du bureau : réponses des autres fils, écritures en attente.
     pub fn logic(&mut self, ctx: &Context) {
         self.now = ctx.input(|i| i.time);
         self.receive(ctx);
         self.flush_annotations();
+        // Une fenêtre fermée attend que ses annotations soient écrites.
+        self.windows.retain(|w| w.viewer.as_ref().is_some_and(|v| !v.closing || !v.edits.is_empty()));
+    }
+
+    /// Dit quelles fenêtres doivent être ouvertes.
+    pub fn declare_windows(&self, ctx: &Context) {
+        for window in &self.windows {
+            if let Some(viewer) = window.viewer.as_ref().filter(|v| !v.closing) {
+                let title = format!("{} — Liasse", library::name_of(&viewer.path));
+                ctx.show_viewport_deferred(window.id, window.builder.clone().with_title(title), |_, _| {});
+            }
+        }
+    }
+
+    /// Le bureau.
+    pub fn ui(&mut self, ui: &mut Ui) {
+        self.thumbs.begin_frame();
+        self.keys(ui.ctx());
+        self.update_search();
+        self.frame(ui, |app, ui| app.show_desktop(ui));
+        self.wanted = self.thumbs.wanted();
+        self.share_wants();
+    }
+
+    /// La fenêtre d'un document.
+    pub fn window_ui(&mut self, ui: &mut Ui, id: ViewportId) {
+        let Some(index) = self.windows.iter().position(|w| w.id == id) else { return };
+        self.active = id;
+        self.lend(index);
+        self.thumbs.begin_frame();
+        let ctx = ui.ctx().clone();
+        self.keys(&ctx);
+        let mut pages = Vec::new();
+        self.frame(ui, |app, ui| {
+            if let Some(mut viewer) = app.viewer.take() {
+                pages = viewer.show(ui, app);
+                app.viewer.get_or_insert(viewer);
+            }
+        });
+        let (size, maximized) = ctx.input(|i| (i.viewport_rect().size(), i.viewport().maximized == Some(true)));
+        self.settings.document_window.maximized = maximized;
+        if !maximized {
+            self.settings.document_window.size = size.into();
+        }
+        if self.viewer.as_ref().is_some_and(|v| !v.edits.is_empty()) {
+            // Le bureau les écrira.
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+        self.lend(index);
+        self.active = ViewportId::ROOT;
+        self.windows[index].pages = pages;
+        self.windows[index].thumbs = self.thumbs.wanted();
+        self.share_wants();
+    }
+
+    /// Échange le document d'une fenêtre avec l'état courant : une fois pour prêter, une
+    /// fois pour rendre.
+    fn lend(&mut self, index: usize) {
+        let window = &mut self.windows[index];
+        std::mem::swap(&mut self.viewer, &mut window.viewer);
+        std::mem::swap(&mut self.tab, &mut window.tab);
+        std::mem::swap(&mut self.dialog, &mut window.dialog);
+    }
+
+    fn keys(&mut self, ctx: &Context) {
+        self.now = ctx.input(|i| i.time);
         self.shortcuts(ctx);
         self.clipboard_keys(ctx);
         self.dropped_files(ctx);
-        self.update_search();
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) {
-        self.thumbs.begin_frame();
+    /// Demande au moteur ce que toutes les fenêtres attendent.
+    fn share_wants(&self) {
+        let pages = self.windows.iter().flat_map(|w| w.pages.iter().cloned()).collect();
+        let thumbs = self.windows.iter().flat_map(|w| &w.thumbs).chain(&self.wanted).cloned().collect();
+        self.engine.want(thumbs, pages);
+    }
+
+    /// Cadre commun : titre, ruban, état, dialogue et messages.
+    fn frame(&mut self, ui: &mut Ui, content: impl FnOnce(&mut Self, &mut Ui)) {
         let ctx = ui.ctx().clone();
         let p = theme::palette(&ctx);
         let bar = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(10, 6));
@@ -1215,20 +1519,9 @@ impl App {
         Panel::top("ruban").frame(bar).show(ui, |ui| self.ribbon(ui));
         let low = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(12, 4));
         Panel::bottom("etat").frame(low).show(ui, |ui| self.status(ui));
-        let pages = if let Some(mut viewer) = self.viewer.take() {
-            let pages = viewer.show(ui, self);
-            // La visionneuse peut avoir demandé l'ouverture d'un autre document.
-            if self.viewer.is_none() {
-                self.viewer = Some(viewer);
-            }
-            pages
-        } else {
-            self.show_desktop(ui);
-            Vec::new()
-        };
+        content(self, ui);
         self.show_dialog(&ctx);
         self.show_toasts(&ctx);
-        self.engine.want(self.thumbs.wanted(), pages);
         if self.settings != self.saved && !ctx.input(|i| i.pointer.any_down()) {
             self.saved = self.settings.clone();
             if let Err(e) = self.settings.save(&self.data) {
@@ -1237,25 +1530,46 @@ impl App {
         }
     }
 
-    /// Attend la fin de l'opération en cours, puis écrit les dernières annotations.
+    /// Attend la fin de l'opération en cours, puis écrit les dernières annotations et les
+    /// pages numérisées qui n'ont pas encore de fichier.
     pub fn on_exit(&mut self) {
         while self.busy.is_some() {
             match self.inbox.recv_timeout(std::time::Duration::from_secs(60)) {
-                Ok(Message::Done(..)) | Err(_) => self.busy = None,
-                Ok(Message::Picked(_)) => {}
+                Ok(Message::Done(result, _)) => {
+                    self.busy = None;
+                    self.capture.take_if(|c| c.saving && result.is_ok());
+                }
+                Err(_) => self.busy = None,
+                Ok(_) => {}
             }
         }
         let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(viewer) = &mut self.viewer
-            && !viewer.edits.is_empty()
-        {
+        for viewer in self.windows.iter_mut().filter_map(|w| w.viewer.as_mut()).filter(|v| !v.edits.is_empty()) {
             let edits = std::mem::take(&mut viewer.edits);
             self.engine.release(&viewer.path);
             if let Ok(bytes) = annot::apply(&viewer.path, &edits) {
                 let _ = history.replace("Annoter", &viewer.path, &bytes);
             }
         }
+        if let Some(capture) = self.capture.take() {
+            let _ = capture.write(&mut history);
+        }
     }
+}
+
+/// Document dont parle une réponse du moteur.
+fn path_of(event: &Event) -> Option<&Path> {
+    match event {
+        Event::Opened { path, .. } | Event::Found { path, .. } | Event::FindDone { path, .. } => Some(path),
+        Event::Page { key, .. } => Some(&key.path),
+        _ => None,
+    }
+}
+
+/// Nouveau chemin de `path` quand `from`, lui-même ou l'un de ses parents, devient `to`.
+fn relocated(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(from).ok()?;
+    Some(if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
 }
 
 fn paths_text(paths: &[PathBuf]) -> String {
@@ -1290,4 +1604,19 @@ fn reveal(path: &Path) -> std::io::Result<()> {
 #[cfg(not(windows))]
 fn reveal(path: &Path) -> std::io::Result<()> {
     open::that_detached(path.parent().unwrap_or(path))
+}
+
+/// Montre la fenêtre de Windows « Comment voulez-vous ouvrir ce fichier ? ».
+#[cfg(windows)]
+fn open_with(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("rundll32.exe")
+        .raw_arg(format!("shell32.dll,OpenAs_RunDLL {}", path.display()))
+        .spawn()
+        .map(drop)
+}
+
+#[cfg(not(windows))]
+fn open_with(path: &Path) -> std::io::Result<()> {
+    open::that_detached(path)
 }
